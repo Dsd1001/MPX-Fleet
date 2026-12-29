@@ -1,0 +1,162 @@
+{
+    "name": "MPX Fleet",
+    "code": "mpx_fleet",
+    "type": "feature",
+    "version": "1.0.0",
+    "description": "管理 MPX 隧道、中转机和落地，每个用户一把密钥，按用户组授权",
+    "author": "Dsd1001",
+    "require": { "xboard": ">=1.0.0" },
+    "config": {
+        "link_base": {
+            "type": "string",
+            "default": "",
+            "label": "链接地址",
+            "description": "用户链接和出口地址开头用的网址，例如反代地址。留空就用面板自己的地址"
+        },
+        "default_devices": {
+            "type": "number",
+            "default": 3,
+            "label": "默认设备数",
+            "description": "用户和套餐都没有设置设备数时，每人在每条隧道最多几台设备"
+        },
+        "max_sessions": {
+            "type": "number",
+            "default": 1024,
+            "label": "每条隧道总设备数",
+            "description": "一条隧道的出口最多同时连接的设备，1-1024"
+        },
+        "download_version": { "type": "string", "default": "", "label": "客户端版本", "description": "填了下面的下载地址时，客户端用它提醒更新，例如 1.0.0" },
+        "download_windows": { "type": "string", "default": "", "label": "Windows 下载地址" },
+        "download_macos": { "type": "string", "default": "", "label": "macOS 下载地址" },
+        "download_android": { "type": "string", "default": "", "label": "Android 下载地址" },
+        "download_linux": { "type": "string", "default": "", "label": "Linux 下载地址" }
+    },
+    "admin_menus": [
+        { "id": "tunnels", "title": "隧道", "path": "tunnels", "icon": "shield" },
+        { "id": "relays", "title": "中转机", "path": "relays", "icon": "settings" },
+        { "id": "landings", "title": "落地", "path": "landings", "icon": "package" },
+        { "id": "users", "title": "用户链接", "path": "users", "icon": "users" },
+        { "id": "online", "title": "在线设备", "path": "online", "icon": "bar-chart-3" }
+    ],
+    "admin_crud": {
+        "tunnels": {
+            "version": 1,
+            "title": "隧道",
+            "description": "第一步在这里新建隧道，第二步去「中转机」逐台添加，第三步去「落地」添加。哪里没填好，看「状态」一列。",
+            "id_field": "id",
+            "api": { "list": "/mpx/tunnel/fetch", "save": "/mpx/tunnel/save", "delete": "/mpx/tunnel/drop" },
+            "columns": [
+                { "key": "id", "title": "编号", "type": "number", "sortable": true, "width": 70 },
+                { "key": "name", "title": "名称", "type": "string", "searchable": true, "sortable": true },
+                { "key": "state", "title": "状态", "type": "string" },
+                { "key": "port", "title": "出口端口", "type": "number" },
+                { "key": "relay_count", "title": "中转机", "type": "number" },
+                { "key": "landing_count", "title": "落地", "type": "number" },
+                { "key": "group_names", "title": "可用用户组", "type": "string" },
+                { "key": "exit", "title": "出口状态", "type": "string" },
+                { "key": "devices", "title": "在线设备", "type": "number" }
+            ],
+            "form": {
+                "name": { "type": "string", "label": "名称", "placeholder": "例如 香港", "required": true, "value": "" },
+                "enabled": { "type": "boolean", "label": "启用", "value": true },
+                "port": { "type": "number", "label": "出口端口", "description": "出口服务器监听的端口，中转机要转发到它", "required": true, "value": 8849 },
+                "scheduler_mode": { "type": "select", "label": "调度方式", "value": "auto", "options": [
+                    { "value": "auto", "label": "自动（推荐）" },
+                    { "value": "aggregate", "label": "叠加带宽" },
+                    { "value": "protect", "label": "优先稳定" },
+                    { "value": "weighted", "label": "按带宽分配（中转机要填下行）" }
+                ] },
+                "groups": { "type": "groups", "label": "可用用户组", "description": "打开的组才能用这条隧道，至少开一个" },
+                "token": { "type": "string", "label": "出口同步地址", "placeholder": "保存后再打开就有", "description": "在出口服务器上运行 install-exit.sh，粘贴它。不要发给用户。改这里不起作用", "value": "" }
+            },
+            "actions": { "create": true, "edit": true, "delete": true }
+        },
+        "relays": {
+            "version": 1,
+            "title": "中转机",
+            "description": "一台一行，每条隧道最多 8 台。哪里没填好，看「状态」一列，填错的那台不会被使用。",
+            "id_field": "id",
+            "api": { "list": "/mpx/relay/fetch", "save": "/mpx/relay/save", "delete": "/mpx/relay/drop" },
+            "columns": [
+                { "key": "name", "title": "名称", "type": "string", "searchable": true, "sortable": true },
+                { "key": "state", "title": "状态", "type": "string" },
+                { "key": "host", "title": "IP", "type": "string", "searchable": true },
+                { "key": "port", "title": "端口", "type": "number" },
+                { "key": "download_mbps", "title": "下行 Mbps", "type": "number" },
+                { "key": "upload_mbps", "title": "上行 Mbps", "type": "number" },
+                { "key": "tunnel_name", "title": "所属隧道", "type": "string", "searchable": true }
+            ],
+            "form": {
+                "name": { "type": "string", "label": "名称", "placeholder": "例如 relay 12", "description": "自己看的，随便起", "value": "" },
+                "host": { "type": "string", "label": "IP", "placeholder": "1.2.3.4", "required": true, "value": "" },
+                "port": { "type": "number", "label": "端口", "description": "中转机上转发到隧道出口的端口", "required": true, "value": 0 },
+                "download_mbps": { "type": "number", "label": "下行 Mbps", "description": "只有「按带宽分配」要填，其他方式填 0", "value": 0 },
+                "upload_mbps": { "type": "number", "label": "上行 Mbps", "description": "不知道就填 0", "value": 0 },
+                "tunnel": { "type": "select", "label": "所属隧道", "required": true, "value": "", "options_from": "tunnels", "options": [] },
+                "enabled": { "type": "boolean", "label": "启用", "value": true }
+            },
+            "actions": { "create": true, "edit": true, "delete": true }
+        },
+        "landings": {
+            "version": 1,
+            "title": "落地",
+            "description": "隧道出口后面的真实服务器。一般只填「对应节点」和「真实地址」。哪里没填好，看「状态」一列。",
+            "id_field": "id",
+            "api": { "list": "/mpx/landing/fetch", "save": "/mpx/landing/save", "delete": "/mpx/landing/drop" },
+            "columns": [
+                { "key": "id", "title": "编号", "type": "number", "sortable": true, "width": 70 },
+                { "key": "name", "title": "名称", "type": "string", "searchable": true, "sortable": true },
+                { "key": "state", "title": "状态", "type": "string" },
+                { "key": "node_name", "title": "对应节点", "type": "string", "searchable": true },
+                { "key": "listen_port", "title": "本地端口", "type": "number", "sortable": true },
+                { "key": "address", "title": "真实地址", "type": "string", "searchable": true },
+                { "key": "tunnel_name", "title": "隧道", "type": "string" },
+                { "key": "group_names", "title": "可用用户组", "type": "string" }
+            ],
+            "form": {
+                "node": { "type": "select", "label": "对应节点", "placeholder": "选一个节点", "description": "用户连哪个节点时走这个落地。节点在 Xboard 里的地址要填 127.0.0.1，否则用户会直连。能用这个节点的用户组，就能用这个落地", "required": true, "value": "", "options_from": "nodes", "options": [] },
+                "address": { "type": "string", "label": "真实地址", "placeholder": "hk.example.com:8443", "description": "落地服务器的 IP:端口 或 域名:端口。用户看不到", "required": true, "value": "" },
+                "enabled": { "type": "boolean", "label": "启用", "value": true },
+                "tunnel": { "type": "select", "label": "走哪条隧道", "required": true, "value": "", "options_from": "tunnels", "options": [] },
+                "name": { "type": "string", "label": "名称", "placeholder": "用节点的名称", "value": "" },
+                "listen_port": { "type": "number", "label": "本地端口", "description": "要和节点里的端口一样。填 0 就用节点的端口", "value": 0 }
+            },
+            "actions": { "create": true, "edit": true, "delete": true }
+        },
+        "users": {
+            "version": 1,
+            "title": "用户链接",
+            "description": "点右边的编辑，可以复制个人链接、设置设备数、重置。链接等同于密码，不要外传。",
+            "id_field": "id",
+            "api": { "list": "/mpx/user/fetch", "save": "/mpx/user/save", "delete": "/mpx/user/save" },
+            "columns": [
+                { "key": "id", "title": "编号", "type": "number", "sortable": true, "width": 70 },
+                { "key": "email", "title": "邮箱", "type": "string", "searchable": true, "sortable": true },
+                { "key": "group_name", "title": "用户组", "type": "string" },
+                { "key": "state", "title": "隧道", "type": "string" },
+                { "key": "online", "title": "设备（在线 / 上限）", "type": "string" }
+            ],
+            "form": {
+                "api_key": { "type": "text", "label": "个人链接", "description": "在 MPX Fleet 客户端里选「个人链接」。用户也可以直接用邮箱和密码登录。改这里不起作用", "value": "" },
+                "devices": { "type": "number", "label": "设备数", "description": "填 0 就用 Xboard 里的设备数", "value": 0 },
+                "reset": { "type": "boolean", "label": "重置", "description": "断开所有设备，旧链接失效，用户要重新登录", "value": false }
+            },
+            "actions": { "create": false, "edit": true, "delete": false }
+        },
+        "online": {
+            "version": 1,
+            "title": "在线设备",
+            "description": "现在连着隧道的用户。点垃圾桶会断开他的所有设备并让他重新登录，不会删除用户。",
+            "id_field": "id",
+            "api": { "list": "/mpx/online/fetch", "save": "/mpx/online/drop", "delete": "/mpx/online/drop" },
+            "columns": [
+                { "key": "email", "title": "用户", "type": "string", "searchable": true, "sortable": true },
+                { "key": "tunnel", "title": "隧道", "type": "string", "searchable": true, "sortable": true },
+                { "key": "devices", "title": "设备", "type": "number", "sortable": true },
+                { "key": "connections", "title": "连接数", "type": "number", "sortable": true }
+            ],
+            "form": {},
+            "actions": { "create": false, "edit": false, "delete": true }
+        }
+    }
+}

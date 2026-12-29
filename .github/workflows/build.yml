@@ -1,0 +1,79 @@
+name: Build
+
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache-dependency-path: "*/go.sum"
+      - name: Vet and test
+        run: |
+          test -z "$(gofmt -l engine provision)"
+          (cd engine && go vet ./... && go test ./... -count=1)
+          (cd provision && go vet ./... && go test ./... -count=1)
+          for f in provision/web/*.js; do node --check "$f"; done
+      - name: MPX Provision, exit and client together
+        run: ./provision/conformance.sh
+      - run: ./scripts/build-linux.sh
+      - name: Install, use, update and remove everything
+        run: sudo ./scripts/test/install.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+          cache-dependency-path: "*/go.sum"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.50.4"
+      - run: choco install nsis -y --no-progress
+      - run: go test ./client ./fleet ./cmd/mpx-client -count=1
+        working-directory: engine
+      - run: flutter analyze --no-fatal-infos && flutter test
+        working-directory: client
+      - run: flutter build windows --release --build-name="$(cat ../VERSION)" --dart-define=MPX_VERSION="$(cat ../VERSION)"
+        working-directory: client
+      - run: |
+          ./scripts/build-core.sh windows amd64 client/build/windows/x64/runner/Release/core
+          rm client/build/windows/x64/runner/Release/core/mpx-client.exe
+          mkdir -p dist
+          cd scripts && '/c/Program Files (x86)/NSIS/makensis.exe' -INPUTCHARSET UTF8 "-DVERSION=$(cat ../VERSION)" windows-installer.nsi
+      - name: Install, start, quit and remove
+        shell: pwsh
+        run: ./scripts/test/windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-screen
+          path: screen.png
+          if-no-files-found: ignore
