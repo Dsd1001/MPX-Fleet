@@ -15,6 +15,7 @@ app="$work/stage/MPX Fleet.app"
 ditto "$work/client/build/macos/Build/Products/Release/MPX Fleet.app" "$app"
 lipo -create "$work/core-arm64/mpx-fleet" "$work/core-amd64/mpx-fleet" -output "$app/Contents/Resources/mpx-fleet"
 cp LICENSE "$app/Contents/Resources/LICENSE.txt"
+strip -S "$app/Contents/MacOS/MPX Fleet" # debug symbols hold the paths of this computer
 xattr -cr "$app"
 sign=(codesign --force --sign "$identity")
 [[ $identity != "Developer ID"* ]] || sign+=(--options runtime --timestamp)
