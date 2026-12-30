@@ -52,6 +52,16 @@ systemctl start mpx-provision; until_ok "the panel is back" curl -fsS -o /dev/nu
 "${panel[@]}" restore "$work/copy.db" --yes > /dev/null; call '/api/admin/users?q=later' | grep -q '"total":0' || fail "restore"; ok "backup and restore"
 "${panel[@]}" password admin > out; sign_in "$(sed -n 's/.*新密码：\([^[:cntrl:]]*\).*/\1/p' out)"; ok "another admin password"
 
+# Another way to reach the panel, by command and by hand.
+python3 -m http.server 18082 --bind 127.0.0.1 > /dev/null 2>&1 & until_ok "a port in use" bash -c '(exec 3<>/dev/tcp/127.0.0.1/18082)'
+"${panel[@]}" access --port 18082 --yes > out 2>&1 && fail "took a port in use"; until_ok "the panel stays where it was" curl -fsS -o /dev/null $base/
+"${panel[@]}" access --port 18080 --yes | grep -q '没有改动' || fail "the same port"
+"${panel[@]}" access --proxy 18080 --yes > out || fail "$(cat out)"; ss -Hltn 'sport = :18080' | grep -q 127.0.0.1 || fail "still open to others"
+"${panel[@]}" access --proxy 18083 --yes > out || fail "$(cat out)"; curl -fsS -o /dev/null http://127.0.0.1:18083/ || fail "the new port"
+curl -s -o /dev/null $base/ && fail "the old port still answers"; ok "another port"
+sed -i 's/127.0.0.1:18083 --trust-proxy/0.0.0.0:18080/' /etc/mpx-provision.conf; systemctl restart mpx-provision; until_ok "the settings changed by hand" curl -fsS -o /dev/null $base/
+/usr/local/bin/mpx-exit check < /etc/mpx-exit/config.json | grep -q '^listen=18849' || fail "check"; ok "the exit checks its file"
+
 # An update: the installed programs become different files first.
 for p in exit provision; do cp /usr/local/bin/mpx-$p x; printf ' ' >> x; systemctl stop mpx-$p; cp x /usr/local/bin/mpx-$p; systemctl start mpx-$p; done
 "${exit_[@]}" apply-update > out || fail "$(cat out)"; "${panel[@]}" apply-update >> out || fail "$(cat out)"
@@ -66,5 +76,5 @@ mpx-fleet uninstall > /dev/null; "${exit_[@]}" uninstall --yes > /dev/null; "${p
 "${panel[@]}" install --proxy 18081 > out; grep -q '找到上次保留的数据' out || fail "$(cat out)"; grep -q 管理员密码 out && fail "another admin"
 ss -Hltn 'sport = :18081' | grep -q 127.0.0.1 || fail "not only on this machine"; ok "the data is kept for installing again"
 "${panel[@]}" uninstall --yes --purge > /dev/null
-for f in /usr/local/bin/mpx-{exit,provision,fleet} /etc/mpx-exit /etc/mpx-provision.conf /var/lib/mpx-{provision,exit,fleet} /var/lib/private/mpx-{exit,fleet} /etc/systemd/system/mpx-{exit,provision,fleet}.service; do [[ ! -e $f ]] || fail "$f is left"; done
+for f in /usr/local/bin/mpx-{exit,provision,fleet} /etc/mpx-exit /etc/mpx-provision.conf{,.previous} /var/lib/mpx-{provision,exit,fleet} /var/lib/private/mpx-{exit,fleet} /etc/systemd/system/mpx-{exit,provision,fleet}.service; do [[ ! -e $f ]] || fail "$f is left"; done
 ok "nothing is left"

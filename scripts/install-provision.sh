@@ -6,6 +6,7 @@
 #       --port 端口        不用域名，用 http://IP:端口
 #       --proxy 端口       前面已经有 Nginx / Caddy：只在本机监听这个端口
 #   bash install-provision.sh info                  查看地址和状态
+#   bash install-provision.sh access                换域名、端口或 HTTPS 方式，选项和安装时相同
 #   bash install-provision.sh password [账号]       重置管理员密码
 #   bash install-provision.sh backup [文件]         备份
 #   bash install-provision.sh restore 文件          恢复备份
@@ -71,6 +72,9 @@ setting() { sed -n "s/^$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}$/\1/p" "$SETTINGS" 2>/dev
 valid_port() { [[ $1 =~ ^[1-9][0-9]{1,4}$ ]] && (($1 <= 65535)); }
 valid_domain() { [[ $1 =~ ^([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}$ ]]; }
 
+# 端口被面板以外的程序占用。修改访问方式时，面板自己正在用它的端口。
+taken() { command -v ss >/dev/null && ss -Hltnp "sport = :$1" | grep -v '"mpx-provision"' | grep -q .; }
+
 choose() {
     if [[ -z $DOMAIN$PORT$PROXY ]]; then
         say "怎样访问面板？"
@@ -88,12 +92,12 @@ choose() {
     fi
     if [[ -n $DOMAIN ]]; then
         valid_domain "$DOMAIN" || die "域名不对：$DOMAIN"
-        ! port_busy 80 && ! port_busy 443 || die "80 或 443 端口已被其他程序占用。已经有网站的服务器请选「前面已经有 Nginx」。"
+        ! taken 80 && ! taken 443 || die "80 或 443 端口已被其他程序占用。已经有网站的服务器请选「前面已经有 Nginx」。"
         MODE=domain URL=https://$DOMAIN OPTIONS="--domain $DOMAIN" OPEN=(80 443) LOCAL=https://$DOMAIN
     else
         local port=${PROXY:-$PORT}
         valid_port "$port" || die "端口不对：$port"
-        ! port_busy "$port" || die "端口 $port 已被其他程序占用，请换一个。"
+        ! taken "$port" || die "端口 $port 已被其他程序占用，请换一个。"
         if [[ -n $PROXY ]]; then
             MODE=proxy URL="你在 Nginx / Caddy 里设置的网址" OPTIONS="--listen 127.0.0.1:$port --trust-proxy" OPEN=()
         else
@@ -113,6 +117,8 @@ wait_running() {
     return 1
 }
 
+write_settings() { printf 'OPTIONS="%s"\nMODE="%s"\nURL="%s"\n' "$OPTIONS" "$MODE" "$URL" >"$SETTINGS"; }
+
 do_install() {
     installed && { say "已经装好了。"; do_info; return; }
     [[ ! -e $BIN && ! -e $UNIT ]] || die "$BIN 或 $UNIT 已经存在，但不是用这个脚本装的，没有改动。"
@@ -123,7 +129,7 @@ do_install() {
     fi
     install -d -m 700 -o "$OWNER" -g "$OWNER" "$DATA"
     install -m 755 "$WORK/program" "$BIN"
-    printf 'OPTIONS="%s"\nMODE="%s"\nURL="%s"\n' "$OPTIONS" "$MODE" "$URL" >"$SETTINGS"
+    write_settings
     write_unit
     local login=""
     if [[ -f $DATA/provision.db ]]; then
@@ -162,8 +168,35 @@ do_info() {
     case $(setting MODE) in
         domain) say "第一次打开时会申请证书，要等几秒。打不开时，请检查域名解析，和安全组里的 80、443 端口。" ;;
         proxy) say "让 Nginx / Caddy 把请求转到 http://$(setting OPTIONS | sed 's/--listen \([^ ]*\).*/\1/')，并传递 Host、X-Forwarded-For 和 X-Forwarded-Proto。" ;;
-        port) warn "没有 HTTPS，密码和密钥会明文传输，只适合试用。正式使用请卸载后（保留数据）用域名重新安装。" ;;
+        port) warn "没有 HTTPS，密码和密钥会明文传输，只适合试用。正式使用请在菜单里选「修改访问方式」，换成域名。" ;;
     esac
+}
+
+change_access() {
+    installed || die "还没有安装。"
+    say "现在的地址：$(setting URL)"
+    choose
+    [[ $OPTIONS != "$(setting OPTIONS)" ]] || { say "和现在一样，没有改动。"; return; }
+    warn "改了以后，旧地址就不能用了："
+    warn "  · 每台出口服务器都要换同步地址，换好之前继续使用最后一次的配置。"
+    warn "  · 用户要在客户端里换成新的订阅链接，换好之前也继续使用最后一次的配置。"
+    agree "确定修改？" || { say "已取消。"; return; }
+    cp -p "$SETTINGS" "$SETTINGS.previous"
+    write_settings
+    if ! systemctl restart "$SERVICE" || ! wait_running; then
+        journalctl -u "$SERVICE" -n 10 -o cat --no-pager 2>/dev/null || true
+        mv -f "$SETTINGS.previous" "$SETTINGS"
+        systemctl restart "$SERVICE" || true
+        die "没有正常启动，已换回原来的访问方式。"
+    fi
+    rm -f "$SETTINGS.previous"
+    ((${#OPEN[@]} == 0)) || open_firewall "${OPEN[@]}"
+    good "已修改。"
+    do_info
+    say "接下来："
+    say "  1. 用新地址打开后台，在「隧道」页面复制新的同步地址。"
+    say "  2. 在每台出口服务器上运行 bash install-exit.sh，选「换同步地址」。"
+    say "  3. 让用户重新复制订阅链接，在客户端的「设置」里更换。"
 }
 
 reset_password() {
@@ -240,26 +273,28 @@ menu() {
         say "MPX Provision 管理面板 $VERSION   当前：$state"
         say "  1  安装"
         say "  2  查看地址和状态"
-        say "  3  重启"
-        say "  4  查看日志"
-        say "  5  重置管理员密码"
-        say "  6  备份"
-        say "  7  恢复备份"
-        say "  8  更新"
-        say "  9  卸载"
+        say "  3  修改访问方式（域名、端口）"
+        say "  4  重启"
+        say "  5  查看日志"
+        say "  6  重置管理员密码"
+        say "  7  备份"
+        say "  8  恢复备份"
+        say "  9  更新"
+        say "  10 卸载"
         say "  0  退出"
         choice=$(ask "请输入数字" "$(installed && echo 2 || echo 1)") || return 0
         NAME_ARG=
         case $choice in
             1) (do_install) || true ;;
             2) (do_info) || true ;;
-            3) systemctl restart "$SERVICE" && good "已重启。" || true ;;
-            4) journalctl -u "$SERVICE" -n 40 --no-pager || true ;;
-            5) (reset_password) || true ;;
-            6) (do_backup) || true ;;
-            7) (do_restore) || true ;;
-            8) (do_update) || true; exec bash "$SELF" ;;
-            9) (do_uninstall) || true ;;
+            3) (change_access) || true ;;
+            4) systemctl restart "$SERVICE" && good "已重启。" || true ;;
+            5) journalctl -u "$SERVICE" -n 40 --no-pager || true ;;
+            6) (reset_password) || true ;;
+            7) (do_backup) || true ;;
+            8) (do_restore) || true ;;
+            9) (do_update) || true; exec bash "$SELF" ;;
+            10) (do_uninstall) || true ;;
             0) return ;;
             *) warn "没有这个选项。" ;;
         esac
@@ -267,6 +302,7 @@ menu() {
 }
 extra() {
     case $1 in
+        access) change_access ;;
         password) reset_password ;;
         backup) do_backup ;;
         restore) do_restore ;;

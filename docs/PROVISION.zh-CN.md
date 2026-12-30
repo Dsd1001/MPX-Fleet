@@ -88,11 +88,68 @@ remote = "出口服务器IP:出口端口"
 
 ## 日常维护
 
-在面板服务器上再次运行 `bash install-provision.sh`，菜单里有状态、日志、重置管理员密码、备份、恢复、更新和卸载。出口服务器上的 `install-exit.sh` 也一样。
+在面板服务器上再次运行 `bash install-provision.sh`，菜单里有状态、修改访问方式、日志、重置管理员密码、备份、恢复、更新和卸载。出口服务器上的 `install-exit.sh` 也一样。
 
 **请定期备份。** 所有用户、密钥和设置都在一个备份文件里。换服务器时，在新服务器上安装，选「恢复备份」，再把域名解析过去就可以，出口和用户都不用改。
 
 面板停机时，已有的用户不受影响：出口和客户端继续使用最后一次的配置。
+
+## 换域名或端口
+
+在面板服务器上运行 `bash install-provision.sh`，选「修改访问方式」。选项和安装时相同，用户和设置都不变；没有正常启动时会自动换回原来的。
+
+也可以用一条命令：
+
+```bash
+bash install-provision.sh access --domain panel.example.com   # 域名，自动申请 HTTPS 证书
+bash install-provision.sh access --proxy 8080                 # 由 Nginx / Caddy 负责 HTTPS
+bash install-provision.sh access --port 8080                  # http://IP:端口，只适合试用
+```
+
+改完以后，旧地址就不能用了，还要做两件事。没做之前，出口和客户端会继续使用最后一次的配置：
+
+1. **出口**：用新地址打开后台，在「隧道」页面复制新的同步地址。在每台出口服务器上运行 `bash install-exit.sh`，选「换同步地址」。
+2. **用户**：重新复制订阅链接，在客户端的「设置 → 更换订阅链接」里粘贴。
+
+## 手动修改配置文件
+
+不想用菜单时，可以直接编辑文件，改完重启服务。隧道、中转机、落地和用户不在这些文件里，都在后台修改。
+
+**面板**：`/etc/mpx-provision.conf`
+
+```bash
+OPTIONS="--domain panel.example.com"
+MODE="domain"
+URL="https://panel.example.com"
+```
+
+只有 `OPTIONS` 决定怎样运行，`MODE` 和 `URL` 只用来在菜单里显示。三种写法：
+
+| 访问方式 | `OPTIONS` | `MODE` |
+|---|---|---|
+| 域名，自动 HTTPS | `--domain panel.example.com` | `domain` |
+| Nginx / Caddy 在前面 | `--listen 127.0.0.1:8080 --trust-proxy` | `proxy` |
+| `http://IP:端口` | `--listen 0.0.0.0:8080` | `port` |
+
+`--trust-proxy` 只在前面有反向代理时使用，否则别人可以伪造自己的 IP。
+
+```bash
+systemctl restart mpx-provision
+systemctl status mpx-provision      # 没有启动时，用 journalctl -u mpx-provision -n 40 看原因
+```
+
+手动换端口后，要自己在防火墙里放行。
+
+**出口**：`/etc/mpx-exit/config.json`，里面只有同步地址，等同于密码，不要发给别人：
+
+```json
+{"sync": "https://panel.example.com/api/v1/mpx/exit/一串字符"}
+```
+
+```bash
+mpx-exit check < /etc/mpx-exit/config.json    # 检查地址能不能用，会显示出口端口
+systemctl restart mpx-exit
+```
 
 ## 反向代理
 
