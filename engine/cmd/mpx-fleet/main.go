@@ -66,6 +66,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	dir := f.String("state", defaultState(), "")
 	device := fleet.Device{}
+	embedded := f.Bool("embedded", false, "")
 	f.StringVar(&device.Platform, "platform", platform, "")
 	f.StringVar(&device.Version, "app-version", multipath.Version, "")
 	if err := f.Parse(args); err != nil {
@@ -74,7 +75,7 @@ func run(ctx context.Context, args []string) error {
 	rest := f.Args()
 	switch command {
 	case "agent":
-		return agent(ctx, *dir, device)
+		return agent(ctx, *dir, device, *embedded)
 	case "run":
 		return serve(ctx, *dir, device)
 	case "version", "--version":
@@ -95,7 +96,7 @@ func run(ctx context.Context, args []string) error {
 
 // agent serves one graphical client over standard input and output, one JSON
 // document a line, and ends with it.
-func agent(ctx context.Context, dir string, device fleet.Device) error {
+func agent(ctx context.Context, dir string, device fleet.Device, embedded bool) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var mu sync.Mutex
@@ -108,13 +109,23 @@ func agent(ctx context.Context, dir string, device fleet.Device) error {
 			cancel()
 		}
 	}
+	shown := make(chan struct{}, 1)
+	show := func() {
+		select {
+		case shown <- struct{}{}:
+		default:
+		}
+	}
 	a, err := fleet.New(dir, device, func(line string) {
 		send(map[string]any{"log": map[string]any{"at": time.Now().Unix(), "text": line}})
+		show() // something has changed
 	})
 	if err != nil {
 		return err
 	}
-	shown := make(chan struct{}, 1)
+	if embedded {
+		a.Embed()
+	}
 	go func() {
 		in := bufio.NewScanner(os.Stdin)
 		in.Buffer(nil, 64<<10)
@@ -125,10 +136,7 @@ func agent(ctx context.Context, dir string, device fleet.Device) error {
 			}
 			go func() {
 				send(a.Do(ctx, c))
-				select {
-				case shown <- struct{}{}:
-				default:
-				}
+				show()
 			}()
 		}
 		cancel()

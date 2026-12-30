@@ -49,6 +49,19 @@ type Agent struct {
 	runners map[string]*runner
 	broken  map[string]string
 	parent  context.Context
+
+	// Embed: local ports by "tunnel/route" that were free when they were chosen.
+	embedded bool
+	free     map[string]int
+}
+
+// Embed is for a program that has its own switch and its own ports, such as a
+// proxy client. Call it before Run. Every landing gets a free local port, and
+// nothing connects, or asks the panel, before the program says so.
+func (a *Agent) Embed() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.embedded, a.free, a.state.Connect = true, map[string]int{}, false
 }
 
 // New opens the folder where this device keeps its subscription. log gets one line
@@ -75,7 +88,7 @@ func (a *Agent) Run(ctx context.Context) {
 	a.apply()
 	a.mu.Unlock()
 	for ctx.Err() == nil {
-		wait := a.refresh(ctx)
+		wait := a.refresh(ctx, false)
 		select {
 		case <-ctx.Done():
 		case <-a.kick:
@@ -95,14 +108,15 @@ func (a *Agent) ask() {
 	}
 }
 
-// refresh asks the panel once and returns when to ask again.
-func (a *Agent) refresh(ctx context.Context) time.Duration {
+// refresh asks the panel once and returns when to ask again. While an embedded
+// agent is not connected it only does so when asked to.
+func (a *Agent) refresh(ctx context.Context, asked bool) time.Duration {
 	a.asking.Lock()
 	defer a.asking.Unlock()
 	a.mu.Lock()
-	link := a.state.Link
+	link, idle := a.state.Link, a.embedded && !a.state.Connect
 	a.mu.Unlock()
-	if link == "" {
+	if link == "" || idle && !asked {
 		return time.Hour
 	}
 	c, err := a.fetch(ctx, link, seal.Get)
@@ -191,6 +205,8 @@ type runner struct {
 	last  client.Event
 	state string
 	text  string
+
+	reason string // of the exit for refusing this device: key or devices
 }
 
 func (a *Agent) stopAll() {
@@ -226,9 +242,52 @@ func (a *Agent) withPorts(c client.TunnelConfig) client.TunnelConfig {
 	for i, e := range c.Landings.Entries {
 		if port := a.state.Ports[c.ID+"/"+e.Route]; port != 0 {
 			c.Landings.Entries[i].ListenPort = port
+		} else if a.embedded {
+			c.Landings.Entries[i].ListenPort = a.freePort(c.ID + "/" + e.Route)
 		}
 	}
 	return c
+}
+
+// freePort is the port chosen for a landing of an embedded agent.
+func (a *Agent) freePort(key string) int {
+	if port := a.free[key]; port != 0 {
+		return port
+	}
+	for range 50 {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			break
+		}
+		port := l.Addr().(*net.TCPAddr).Port
+		u, err := net.ListenPacket("udp", l.Addr().String()) // needed as well
+		l.Close()
+		if err != nil {
+			continue
+		}
+		u.Close()
+		taken := false
+		for _, p := range a.free {
+			taken = taken || p == port
+		}
+		if !taken {
+			a.free[key] = port
+			return port
+		}
+	}
+	return 0
+}
+
+// movePorts chooses again for landings whose port another program took first.
+func (a *Agent) movePorts(taken map[string]int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for key, port := range taken {
+		if a.free[key] == port {
+			delete(a.free, key)
+		}
+	}
+	a.apply()
 }
 
 // running is what the engine gets: withPorts, less what is switched off here.
@@ -312,7 +371,7 @@ func (a *Agent) event(r *runner, e client.Event) {
 	line := ""
 	switch e.Kind {
 	case "listening", "stats":
-		r.state, r.text = "connected", ""
+		r.state, r.text, r.reason = "connected", "", ""
 		if before != "connected" {
 			line = name + "：已连接"
 		}
@@ -321,6 +380,7 @@ func (a *Agent) event(r *runner, e client.Event) {
 	case "reconnecting":
 		r.state = "reconnecting"
 		text := e.Message
+		r.reason = e.Reason
 		switch e.Reason {
 		case "key":
 			text = "密钥已更换，正在取新的配置"
@@ -344,7 +404,20 @@ func (a *Agent) event(r *runner, e client.Event) {
 	case e.Entries != nil: // the lines go on as they were
 		r.last.Entries = e.Entries
 	}
+	taken := map[string]int{}
+	if a.embedded {
+		for _, s := range e.Entries {
+			for _, c := range r.config.Landings.Entries {
+				if s.PortError != "" && s.Route == c.Route {
+					taken[r.config.ID+"/"+c.Route] = c.ListenPort
+				}
+			}
+		}
+	}
 	r.mu.Unlock()
+	if len(taken) > 0 {
+		go a.movePorts(taken)
+	}
 	if line != "" {
 		a.log(line)
 	}
@@ -361,6 +434,7 @@ type Command struct {
 	Route  string          `json:"route,omitempty"`
 	Port   int             `json:"port,omitempty"`
 	On     bool            `json:"on,omitempty"`
+	Direct bool            `json:"direct,omitempty"`
 }
 
 type Reply struct {
@@ -399,9 +473,10 @@ func (a *Agent) do(ctx context.Context, c Command) (any, error) {
 		a.release(ctx, link)
 		return nil, nil
 	case "connect", "disconnect":
+		goAround(c.Direct)
 		return nil, a.connect(c.Do == "connect")
 	case "refresh":
-		a.refresh(ctx)
+		a.refresh(ctx, true)
 		return a.Snapshot(), nil
 	case "port":
 		return nil, a.setPort(c.Tunnel, c.Route, c.Port)
@@ -438,7 +513,7 @@ func (a *Agent) subscribe(ctx context.Context, pasted string) error {
 	}
 	a.mu.Lock()
 	old := a.state.Link
-	if old != "" && site(old) != site(link) {
+	if old != "" && site(old) != site(link) && Token(old) != Token(link) { // else the same place, under another name of the panel
 		defer a.release(ctx, old)
 	}
 	defer a.mu.Unlock()
@@ -463,6 +538,9 @@ func (a *Agent) connect(on bool) error {
 		a.state.Connect = on
 		a.save()
 		a.log(map[bool]string{true: "开始连接", false: "已断开"}[on])
+		if a.embedded && on {
+			a.ask()
+		}
 	}
 	a.apply()
 	return nil
@@ -595,8 +673,9 @@ type TunnelView struct {
 	Name    string   `json:"name"`
 	State   string   `json:"state"` // off, connecting, connected, reconnecting, error
 	Message string   `json:"message,omitempty"`
-	Paths   int      `json:"paths"`  // relays in use
-	Relays  int      `json:"relays"` // relays configured
+	Reason  string   `json:"reason,omitempty"` // why the exit refuses this device: key, devices
+	Paths   int      `json:"paths"`            // relays in use
+	Relays  int      `json:"relays"`           // relays configured
 	RTT     float64  `json:"rtt_ms,omitempty"`
 	Lines   []Line   `json:"lines"` // one for every relay, while there is a tunnel
 	Details *Details `json:"details,omitempty"`
@@ -631,7 +710,7 @@ func (a *Agent) Snapshot() Snapshot {
 		status := map[string]client.EntryStatus{}
 		if r := a.runners[c.ID]; r != nil {
 			r.mu.Lock()
-			view.State, view.Message, view.Paths = r.state, r.text, r.last.Paths
+			view.State, view.Message, view.Reason, view.Paths = r.state, r.text, r.reason, r.last.Paths
 			for _, e := range r.last.Entries {
 				status[e.Route] = e
 			}

@@ -25,6 +25,11 @@ mpx-fleet agent --state <文件夹> --platform <windows|macos|android|linux> --a
 
 `--state` 要用只有你的 App 能读的文件夹。里面的内容是加密的，密钥由系统保管：Windows 用 DPAPI，macOS 用钥匙串，Linux 绑定这台机器。你也可以自己保管，启动时用环境变量 `MPX_STORE_KEY` 传入 64 位十六进制，Android 必须这样做。标准输入关闭时它会断开隧道并退出，所以不会留下孤儿进程。
 
+你的客户端自己有开关、自己决定端口（例如代理客户端）时，再加上 `--embedded`：
+
+- 每个落地自动用一个空闲的本地端口，被别的程序抢先占用时自动换一个，不会和其他软件冲突。真正的端口在状态的 `port` 里，面板里填的是 `panel_port`。
+- 启动后不会自己连接，每次都等 `connect`。没有连接时也不会定时访问面板。
+
 每个命令一行，`id` 由你决定，回复里会带回来：
 
 ```json
@@ -38,7 +43,7 @@ mpx-fleet agent --state <文件夹> --platform <windows|macos|android|linux> --a
 |---|---|---|
 | `subscribe` | `link` | 添加或更换订阅。不带协议的链接使用 HTTPS。会占用一个设备名额 |
 | `unsubscribe` | | 断开并删除订阅，归还设备名额 |
-| `connect` `disconnect` | | 会记住，下次启动时自动恢复 |
+| `connect` `disconnect` | `direct` | 会记住，下次启动时自动恢复。`direct` 是 `true` 时，隧道绕开 TUN 虚拟网卡（只对 Windows 有作用） |
 | `refresh` | | 马上同步一次。平时会自动同步 |
 | `port` | `tunnel` `route` `port` | 换本地端口，0 是恢复 |
 | `landing` | `tunnel` `route` `on` | 在这台设备上启用或停用一个落地，`on` 是 `true` 或 `false` |
@@ -63,7 +68,8 @@ mpx-fleet agent --state <文件夹> --platform <windows|macos|android|linux> --a
   "tunnels": [{
     "id": "1", "name": "香港",
     "state": "connected",            // off connecting connected reconnecting error
-    "message": "", "paths": 1, "relays": 2, "rtt_ms": 38.4,
+    "message": "", "reason": "",     // 出口拒绝这台设备时：key（密钥已更换，会自动处理）或 devices（同时在线的设备太多）
+    "paths": 1, "relays": 2, "rtt_ms": 38.4,
     "lines": [                       // 每条线路，顺序固定。只有隧道连上时才有。第一次连接的线路另有 "connecting": true
       {"connected": true, "rtt_ms": 38.4, "sent": 1, "received": 1, "reconnects": 0},
       {"connected": false, "rtt_ms": 0, "sent": 1, "received": 1, "reconnects": 2}
@@ -105,5 +111,5 @@ Android 只允许运行随 App 安装的程序，所以文件名是 `lib*.so`，
 让代理核心的服务器地址指向 `127.0.0.1:<listen_port>`。Xboard 版里节点的地址本来就是这样，不需要改写订阅。
 
 - 先启动引擎，再启动代理核心。
-- 使用 TUN 时，让引擎的进程或中转机的 IP 直连。
+- 使用 TUN 时：Windows 用 `{"do":"connect","direct":true}`，并加一条让引擎的进程直连的规则（面板的请求和用域名的中转机会用到）；Android 见上面。
 - 没有对应隧道的节点不受影响。

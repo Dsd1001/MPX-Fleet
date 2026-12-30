@@ -121,19 +121,19 @@ func TestAgent(t *testing.T) {
 	}
 	late = 0
 	status = "expired"
-	a.refresh(ctx)
+	a.refresh(ctx, true)
 	if s = a.Snapshot(); s.Notice != "账号已到期" || len(s.Tunnels) != 0 || !s.Subscribed {
 		t.Fatalf("expired: %+v", s)
 	}
 	status = "gone"
-	a.refresh(ctx)
+	a.refresh(ctx, true)
 	if s = a.Snapshot(); s.Subscribed || s.Problem == "" {
 		t.Fatalf("signed out: %+v", s)
 	}
 	status = "active"
 	want(Command{Do: "subscribe", Link: p.URL + "/s/abc"}, "")
 	status = "full"
-	if a.refresh(ctx); a.Snapshot().Subscribed || a.Snapshot().Problem != "full" {
+	if a.refresh(ctx, true); a.Snapshot().Subscribed || a.Snapshot().Problem != "full" {
 		t.Fatal("a removed device keeps its tunnels")
 	}
 	want(Command{Do: "subscribe", Link: p.URL + "/s/abc"}, "devices")
@@ -157,7 +157,7 @@ func TestAgent(t *testing.T) {
 	}
 	want(Command{Do: "subscribe", Link: p.URL + "/s/abc"}, "")
 	p.Close()
-	a.refresh(ctx)
+	a.refresh(ctx, true)
 	if s = a.Snapshot(); !s.Subscribed || s.Problem == "" || len(s.Tunnels) != 1 {
 		t.Fatalf("panel away: %+v", s)
 	}

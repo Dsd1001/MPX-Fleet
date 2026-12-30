@@ -1461,6 +1461,9 @@ func (h incomingHandshake) finishAs(rejectCode uint64, verify func(h0, clientFin
 
 func PlainDial(ctx context.Context, address string) (net.Conn, error) {
 	d := net.Dialer{Timeout: 4 * time.Second, KeepAlive: 15 * time.Second}
+	if control := DialControl.Load(); control != nil {
+		d.Control = *control
+	}
 	d.SetMultipathTCP(false)
 	c, err := d.DialContext(ctx, "tcp", address)
 	if t, ok := c.(*net.TCPConn); ok {
