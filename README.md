@@ -57,4 +57,4 @@ Relays need no software of this project: any TCP forwarding to the port of the e
 
 [Building and testing](docs/BUILD.zh-CN.md) · [Using the core in another client](docs/INTEGRATION.zh-CN.md) · [Changelog](CHANGELOG.md)
 
-[MIT License](LICENSE)
+[BSD 3-Clause License](LICENSE)

@@ -675,7 +675,7 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.info_outline),
                 title: Text('$appName ${fleet.version}'),
-                subtitle: const Text('开源软件，MIT 许可证'),
+                subtitle: const Text('开源软件，BSD 3-Clause 许可证'),
                 onTap: () => launchUrl(Uri.parse('https://github.com/Dsd1001/mpx-fleet'), mode: LaunchMode.externalApplication),
               ),
               ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.description_outlined), title: const Text('开源许可'), onTap: () => showLicensePage(context: context, applicationName: appName, applicationVersion: fleet.version)),

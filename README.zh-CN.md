@@ -71,4 +71,4 @@
 
 ## 许可证
 
-[MIT](LICENSE)
+[BSD 3-Clause](LICENSE)

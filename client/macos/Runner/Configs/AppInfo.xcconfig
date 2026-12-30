@@ -11,4 +11,4 @@ PRODUCT_NAME = MPX Fleet
 PRODUCT_BUNDLE_IDENTIFIER = io.github.dsd1001.mpxfleet
 
 // The copyright displayed in application information
-PRODUCT_COPYRIGHT = Copyright © 2026 Dsd1001. MIT License.
+PRODUCT_COPYRIGHT = Copyright © 2026 Dsd1001. BSD 3-Clause License.

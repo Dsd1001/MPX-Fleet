@@ -18,7 +18,7 @@
 
 iOS 不允许启动子进程，没有提供。需要的话可以直接用 Go 包 `engine/client`。
 
-许可证是 MIT，可以用在闭源软件里，请附上 `LICENSE`。
+许可证是 BSD 3-Clause，可以用在闭源软件里，请附上 `LICENSE`。
 
 ## 取得配置
 
