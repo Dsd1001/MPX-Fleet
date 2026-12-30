@@ -111,6 +111,7 @@ mpx-fleet agent --state <文件夹> --platform <windows|macos|android|linux> --a
 | `connect` `disconnect` | | 会记住，下次启动时自动恢复 |
 | `refresh` | | 马上同步一次。平时会自动同步 |
 | `port` | `tunnel` `route` `port` | 换本地端口，0 是恢复 |
+| `landing` | `tunnel` `route` `on` | 在这台设备上启用或停用一个落地，`on` 是 `true` 或 `false` |
 
 `message` 可以直接显示给用户。`code` 是接口的错误码，或 `invalid`（填写有误）、`failed`（例如连不上面板，或链接里没有 MPX 隧道）。
 
@@ -132,8 +133,13 @@ mpx-fleet agent --state <文件夹> --platform <windows|macos|android|linux> --a
   "tunnels": [{
     "id": "1", "name": "香港",
     "state": "connected",            // off connecting connected reconnecting error
-    "message": "", "paths": 3, "relays": 3, "rtt_ms": 38.4,
-    "entries": [{"route": "l1", "name": "办公室", "port": 1080, "panel_port": 21001, "connections": 2, "sent": 1, "received": 1, "problem": ""}]
+    "message": "", "paths": 1, "relays": 2, "rtt_ms": 38.4,
+    "lines": [                       // 每条线路，顺序固定。只有隧道连上时才有。第一次连接的线路另有 "connecting": true
+      {"connected": true, "rtt_ms": 38.4, "sent": 1, "received": 1, "reconnects": 0},
+      {"connected": false, "rtt_ms": 0, "sent": 1, "received": 1, "reconnects": 2}
+    ],
+    "details": {"scheduler": "auto", "connections": 2, "retransmits": 0, "pending_bytes": 0, "reorder_bytes": 0, "reorder_peak": 0},
+    "entries": [{"route": "l1", "name": "办公室", "port": 1080, "panel_port": 21001, "connections": 2, "sent": 1, "received": 1, "problem": "", "off": false}]
   }],
   "update": {"version": "1.1.0", "url": "https://…"}   // 面板设置了更新的版本时才有
 }}

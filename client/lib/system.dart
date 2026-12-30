@@ -99,7 +99,7 @@ class Desktop with WindowListener, TrayListener {
 
   Future<void> start({required bool hidden}) async {
     await windowManager.ensureInitialized();
-    unawaited(windowManager.waitUntilReadyToShow(const WindowOptions(size: Size(420, 700), minimumSize: Size(360, 560), center: true, title: appName), () async {
+    unawaited(windowManager.waitUntilReadyToShow(const WindowOptions(size: Size(860, 600), minimumSize: Size(700, 480), center: true, title: appName), () async {
       if (!hidden) await windowManager.show();
     }));
     await windowManager.setPreventClose(true);

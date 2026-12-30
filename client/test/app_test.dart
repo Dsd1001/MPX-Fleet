@@ -21,10 +21,12 @@ class FakeCore implements Transport {
 
   void change(Map<String, dynamic> more) => out.add(jsonEncode({'state': state = {...state, ...more}}));
 
-  static Map<String, dynamic> tunnel(String state, {int port = 21001, String message = ''}) => {
-        'id': '1', 'name': '香港', 'state': state, 'message': message, 'paths': state == 'connected' ? 3 : 0, 'relays': 3, 'rtt_ms': 38.4,
+  static Map<String, dynamic> tunnel(String state, {int port = 21001, String message = '', bool off = false}) => {
+        'id': '1', 'name': '香港', 'state': state, 'message': message, 'paths': state == 'connected' ? 2 : 0, 'relays': 3, 'rtt_ms': 38.4,
+        'lines': [if (state == 'connected') for (final ms in [38.4, 41.2, 0]) {'connected': ms > 0, 'rtt_ms': ms, 'sent': 1 << 20, 'received': 244667733, 'reconnects': ms > 0 ? 0 : 2}],
+        'details': {'scheduler': 'auto', 'connections': 2, 'retransmits': 1, 'pending_bytes': 0, 'reorder_bytes': 0, 'reorder_peak': 40960},
         'entries': [
-          {'route': 'l1', 'name': '办公室', 'port': port, 'panel_port': 21001, 'connections': 2, 'sent': 1 << 20, 'received': 734003200},
+          {'route': 'l1', 'name': '办公室', 'port': port, 'panel_port': 21001, 'connections': 2, 'sent': 1 << 20, 'received': 734003200, 'off': off},
           {'route': 'l2', 'name': '家里的服务器', 'port': 21002, 'panel_port': 21002, 'connections': 0, 'sent': 0, 'received': 0},
         ],
       };
@@ -54,6 +56,9 @@ class FakeCore implements Transport {
       case 'disconnect':
         change({'connect': false, 'tunnels': [tunnel('off')]});
         ok();
+      case 'landing':
+        change({'tunnels': [tunnel('connected', off: c['on'] == false)]});
+        ok();
       case 'port':
         change({'tunnels': [tunnel('connected', port: c['port'] as int)]});
         ok();
@@ -75,11 +80,11 @@ class FakeBackground extends Background {
 
 /// With SHOTS=<folder> the pages are saved as pictures, to look at them.
 final shots = Platform.environment['SHOTS'];
-Future<void> shot(WidgetTester t, String name) async {
+Future<void> shot(WidgetTester t, String name, [Size size = const Size(400, 760)]) async {
   if (shots == null) return;
   final layer = t.binding.renderViews.first.debugLayer! as OffsetLayer;
   await t.runAsync(() async {
-    final image = await layer.toImage(Offset.zero & const Size(400, 760) * 2);
+    final image = await layer.toImage(Offset.zero & size * 2);
     final data = await image.toByteData(format: ImageByteFormat.png);
     await File('$shots/$name.png').writeAsBytes(data!.buffer.asUint8List());
   });
@@ -123,19 +128,48 @@ void main() {
     await t.pumpAndSettle();
     expect(core.commands[1], containsPair('link', 'https://panel.example.com/s/abc'));
     expect(find.text('已连接'), findsOneWidget);
-    expect(find.text('3/3 条线路 · 38 ms'), findsOneWidget);
+    expect(find.text('2/3 在线'), findsOneWidget);
+    expect(find.text('线路 3'), findsOneWidget);
+    expect(find.text('38 ms'), findsOneWidget);
+    expect(find.text('离线'), findsOneWidget);
     await shot(t, 'home');
 
     await t.tap(find.byTooltip('复制地址').first);
     await t.pumpAndSettle();
     expect(copied, ['127.0.0.1:21001']);
-    await t.tap(find.text('办公室'));
+    await t.tap(find.byType(Switch).first);
+    await t.pumpAndSettle();
+    expect(core.commands.last, allOf(containsPair('do', 'landing'), containsPair('route', 'l1'), containsPair('on', false)));
+    expect(t.widget<Switch>(find.byType(Switch).first).value, isFalse);
+    await t.tap(find.byTooltip('修改端口').first);
     await t.pumpAndSettle();
     await t.enterText(find.byType(TextField), '1080');
     await t.tap(find.text('保存'));
     await t.pumpAndSettle();
     expect(core.commands.last, containsPair('port', 1080));
     expect(find.textContaining('127.0.0.1:1080'), findsOneWidget);
+
+    await t.tap(find.text('线路'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('详细数据'));
+    await t.pumpAndSettle();
+    expect(find.text('离线'), findsOneWidget);
+    expect(find.text('调度方式'), findsOneWidget);
+    await shot(t, 'lines');
+    t.view.physicalSize = const Size(1720, 1200);
+    await t.pumpAndSettle();
+    await shot(t, 'wide-lines', const Size(860, 600));
+    await t.tap(find.text('首页'));
+    await t.pumpAndSettle();
+    expect(find.text('本地端口'), findsOneWidget);
+    await shot(t, 'wide-home', const Size(860, 600));
+    await t.tap(find.text('设置'));
+    await t.pumpAndSettle();
+    await shot(t, 'wide-settings', const Size(860, 600));
+    t.view.physicalSize = const Size(800, 1520);
+    await t.pumpAndSettle();
+    await t.tap(find.text('首页'));
+    await t.pumpAndSettle();
 
     core.change({'connect': true, 'problem': '连不上面板：超时', 'tunnels': [FakeCore.tunnel('reconnecting', message: '同时在线的设备太多')], 'update': {'version': '1.1.0', 'url': 'https://example.com'}});
     await t.pumpAndSettle();
@@ -146,7 +180,7 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('流量已用完'), findsOneWidget);
 
-    await t.tap(find.byTooltip('设置'));
+    await t.tap(find.text('设置'));
     await t.pumpAndSettle();
     await t.tap(find.text('开机自动启动'));
     await t.pumpAndSettle();

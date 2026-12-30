@@ -17,13 +17,22 @@ SystemUiOverlayStyle _bars(Brightness b) {
 }
 
 ThemeData _theme(Brightness b) {
-  final scheme = ColorScheme.fromSeed(seedColor: const Color(0xFF2563EB), brightness: b);
+  final light = b == Brightness.light;
+  final scheme = ColorScheme.fromSeed(seedColor: const Color(0xFF2563EB), brightness: b).copyWith(
+    primary: light ? const Color(0xFF1F6FEB) : const Color(0xFF5B9BFF),
+    onPrimary: Colors.white,
+    secondaryContainer: light ? const Color(0xFFDCE8FD) : const Color(0xFF274472),
+    surfaceContainer: light ? const Color(0xFFF4F4F5) : const Color(0xFF242529),
+    surfaceContainerHigh: light ? Colors.white : const Color(0xFF2B2C30), // dialogs
+    outlineVariant: light ? const Color(0xFFE4E4E7) : const Color(0xFF3A3B40),
+    onSurfaceVariant: light ? const Color(0xFF6E6E76) : const Color(0xFFA5A6AD),
+  );
   final base = ThemeData(colorScheme: scheme, fontFamily: Platform.isWindows ? 'Microsoft YaHei UI' : null, fontFamilyFallback: const ['PingFang SC', 'Noto Sans SC', 'sans-serif']);
   final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(12));
   return base.copyWith(
-    scaffoldBackgroundColor: b == Brightness.light ? const Color(0xFFF6F7F9) : const Color(0xFF111418),
+    scaffoldBackgroundColor: b == Brightness.light ? Colors.white : const Color(0xFF1B1C1F),
     appBarTheme: AppBarTheme(backgroundColor: Colors.transparent, scrolledUnderElevation: 0, systemOverlayStyle: _bars(b)),
-    cardTheme: CardThemeData(elevation: 0, margin: EdgeInsets.zero, color: b == Brightness.light ? Colors.white : const Color(0xFF1B1F25), shape: shape),
+    dividerTheme: DividerThemeData(color: scheme.outlineVariant, thickness: 1),
     filledButtonTheme: FilledButtonThemeData(style: FilledButton.styleFrom(minimumSize: const Size(64, 48), shape: shape)),
     outlinedButtonTheme: OutlinedButtonThemeData(style: OutlinedButton.styleFrom(minimumSize: const Size(64, 48), shape: shape)),
     inputDecorationTheme: InputDecorationTheme(border: OutlineInputBorder(borderRadius: BorderRadius.circular(12))),
@@ -211,134 +220,283 @@ class _SubscribePageState extends State<SubscribePage> {
   }
 }
 
-// --- the landings ---
+// --- the pages ---
 
-class HomePage extends StatelessWidget {
+/// Room for the pages at the side and for tables. Phones get a bar below.
+const _wideFrom = 680.0;
+bool _wide(BuildContext context) => MediaQuery.sizeOf(context).width >= _wideFrom;
+
+Color _muted(BuildContext context) => Theme.of(context).colorScheme.onSurfaceVariant;
+TextStyle _small(BuildContext context) => TextStyle(fontSize: 12, color: _muted(context));
+const _title = TextStyle(fontSize: 14, fontWeight: FontWeight.w600);
+const _digits = [FontFeature.tabularFigures()];
+const _flat = ButtonStyle(padding: WidgetStatePropertyAll(EdgeInsets.zero), minimumSize: WidgetStatePropertyAll(Size(40, 36)));
+
+class _Dot extends StatelessWidget {
+  const _Dot(this.color, [this.size = 8]);
+  final Color color;
+  final double size;
+  @override
+  Widget build(BuildContext context) => Container(width: size, height: size, decoration: BoxDecoration(color: color, shape: BoxShape.circle));
+}
+
+Color _lineColor(BuildContext context, Line l) => l.connected ? _green : l.connecting ? _amber : Theme.of(context).colorScheme.error;
+
+const _pages = [('首页', Icons.home_outlined), ('线路', Icons.monitor_heart_outlined), ('日志', Icons.article_outlined), ('设置', Icons.tune)];
+
+class HomePage extends StatefulWidget {
   const HomePage({super.key, required this.fleet, required this.background});
   final Fleet fleet;
   final Background background;
-
   @override
-  Widget build(BuildContext context) {
-    final t = Theme.of(context);
-    final a = fleet.account, update = fleet.update;
-    return Page(
-      title: fleet.panelName,
-      actions: [
-        IconButton(tooltip: '同步', icon: const Icon(Icons.refresh), onPressed: () => attempt(context, () => fleet.run('refresh'), done: '已同步')),
-        IconButton(tooltip: '设置', icon: const Icon(Icons.settings_outlined), onPressed: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => SettingsPage(fleet: fleet, background: background)))),
-      ],
-      children: [
-        if (fleet.problem.isNotEmpty) Note('${fleet.problem}。正在使用上次的配置，会自动重试'),
-        if (update != null) Note('有新版本 ${update['version']}，点这里下载', color: t.colorScheme.primary, icon: Icons.system_update_alt, onTap: () => launchUrl(Uri.parse(update['url'] as String), mode: LaunchMode.externalApplication)),
-        _Switch(fleet),
-        const SizedBox(height: 12),
-        if (a != null) _AccountCard(a),
-        for (final tunnel in fleet.tunnels) ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(4, 20, 4, 8),
-            child: Row(children: [
-              Expanded(child: Text(tunnel.name, style: t.textTheme.titleSmall)),
-              Text(_tunnelState(tunnel), style: t.textTheme.bodySmall),
-            ]),
-          ),
-          if (tunnel.message.isNotEmpty) Note(tunnel.message),
-          Card(
-            clipBehavior: Clip.antiAlias,
-            child: Column(children: [
-              for (final (i, l) in tunnel.landings.indexed) ...[if (i > 0) const Divider(height: 1, indent: 16), _LandingTile(fleet, l)],
-            ]),
-          ),
-        ],
-        if (fleet.tunnels.isNotEmpty)
-          Padding(padding: const EdgeInsets.fromLTRB(4, 16, 4, 0), child: Text('把软件里的服务器地址改成上面的 127.0.0.1 和端口，流量就会走隧道。', style: t.textTheme.bodySmall)),
-      ],
-    );
-  }
-
-  static String _tunnelState(Tunnel t) => switch (t.state) {
-        'connected' => '${t.paths}/${t.relays} 条线路 · ${t.rtt.round()} ms',
-        'connecting' => '正在连接',
-        'reconnecting' => '正在重连',
-        'error' => '没有启动',
-        _ => '未连接',
-      };
+  State<HomePage> createState() => _HomePageState();
 }
 
-class _Switch extends StatelessWidget {
-  const _Switch(this.fleet);
-  final Fleet fleet;
-  @override
-  Widget build(BuildContext context) {
-    final t = Theme.of(context);
-    final color = fleet.connected ? _green : fleet.on ? _amber : t.colorScheme.outline;
-    return Card(
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: () => attempt(context, () => fleet.run(fleet.on ? 'disconnect' : 'connect')),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 18, 12, 18),
-          child: Row(children: [
-            Container(width: 12, height: 12, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(fleet.summary, style: t.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
-                if (fleet.anyConnected) Text('↓ ${size(fleet.downSpeed)}/s   ↑ ${size(fleet.upSpeed)}/s', style: t.textTheme.bodySmall),
-              ]),
-            ),
-            Switch(value: fleet.on, onChanged: (on) => attempt(context, () => fleet.run(on ? 'connect' : 'disconnect'))),
-          ]),
-        ),
-      ),
-    );
-  }
-}
+class _HomePageState extends State<HomePage> {
+  int _page = 0;
+  Fleet get fleet => widget.fleet;
 
-class _AccountCard extends StatelessWidget {
-  const _AccountCard(this.account);
-  final Map<String, dynamic> account;
   @override
   Widget build(BuildContext context) {
-    final t = Theme.of(context);
-    final traffic = account['traffic'] as Map<String, dynamic>? ?? const {};
-    final used = traffic['used'] as int? ?? 0, limit = traffic['limit'] as int? ?? 0, expires = account['expires_at'] as int? ?? 0;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Expanded(child: Text('${account['name']}', overflow: TextOverflow.ellipsis)),
-            Text(expires == 0 ? '长期有效' : '${DateTime.fromMillisecondsSinceEpoch(expires * 1000).toString().substring(0, 10)} 到期', style: t.textTheme.bodySmall),
-          ]),
-          const SizedBox(height: 10),
-          if (limit > 0) ...[ClipRRect(borderRadius: BorderRadius.circular(4), child: LinearProgressIndicator(value: (used / limit).clamp(0, 1), minHeight: 6)), const SizedBox(height: 8)],
-          Text(limit > 0 ? '流量 ${size(used)} / ${size(limit)}' : '流量 已用 ${size(used)}，不限量', style: t.textTheme.bodySmall),
+    final wide = _wide(context), side = wide ? 28.0 : 20.0;
+    final content = Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Padding(padding: EdgeInsets.fromLTRB(side, wide ? 24 : 14, side, 14), child: SizedBox(height: 36, child: Row(children: _header(context)))),
+      Expanded(
+        child: ListView(key: PageStorageKey(_page), padding: EdgeInsets.fromLTRB(side, 0, side, 24), children: [
+          if (fleet.problem.isNotEmpty) Note('${fleet.problem}。正在使用上次的配置，会自动重试'),
+          switch (_page) {
+            0 => _Overview(fleet),
+            1 => _Lines(fleet),
+            2 => SelectableText(fleet.logs.isEmpty ? '还没有日志' : fleet.logs.reversed.join('\n'), style: const TextStyle(fontSize: 13, height: 1.7)),
+            _ => SettingsPage(fleet: fleet, background: widget.background),
+          },
         ]),
       ),
+    ]);
+    if (!wide) {
+      return Scaffold(
+        body: SafeArea(bottom: false, child: content),
+        bottomNavigationBar: NavigationBar(
+          height: 64,
+          selectedIndex: _page,
+          onDestinationSelected: (i) => setState(() => _page = i),
+          destinations: [for (final (name, icon) in _pages) NavigationDestination(icon: Icon(icon), label: name)],
+        ),
+      );
+    }
+    final t = Theme.of(context);
+    return Scaffold(
+      body: Row(children: [
+        Container(
+          width: 160,
+          color: t.colorScheme.surfaceContainer,
+          padding: const EdgeInsets.fromLTRB(10, 24, 10, 10),
+          child: Column(children: [
+            for (final (i, (name, icon)) in _pages.indexed)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Material(
+                  color: i == _page ? t.colorScheme.onSurface.withValues(alpha: .09) : Colors.transparent,
+                  borderRadius: BorderRadius.circular(8),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => setState(() => _page = i),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                      child: Row(children: [
+                        Icon(icon, size: 18, color: i == _page ? t.colorScheme.onSurface : _muted(context)),
+                        const SizedBox(width: 10),
+                        Text(name, style: TextStyle(fontSize: 13, fontWeight: i == _page ? FontWeight.w600 : FontWeight.w400, color: i == _page ? t.colorScheme.onSurface : _muted(context))),
+                      ]),
+                    ),
+                  ),
+                ),
+              ),
+          ]),
+        ),
+        const VerticalDivider(width: 1),
+        Expanded(child: SafeArea(child: content)),
+      ]),
     );
+  }
+
+  List<Widget> _header(BuildContext context) {
+    const style = TextStyle(fontSize: 20, fontWeight: FontWeight.w600);
+    final small = ButtonStyle(minimumSize: const WidgetStatePropertyAll(Size(72, 36)), padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 18)));
+    if (_page == 0) {
+      return [
+        _Dot(fleet.connected ? _green : fleet.on ? _amber : Theme.of(context).colorScheme.outline, 10),
+        const SizedBox(width: 10),
+        Expanded(child: Text(fleet.summary, style: style, overflow: TextOverflow.ellipsis)),
+        fleet.on
+            ? OutlinedButton(style: small, onPressed: () => attempt(context, () => fleet.run('disconnect')), child: const Text('断开'))
+            : FilledButton(style: small, onPressed: () => attempt(context, () => fleet.run('connect')), child: const Text('连接')),
+      ];
+    }
+    return [
+      Expanded(child: Text(_pages[_page].$1, style: style)),
+      if (_page == 2) OutlinedButton(style: small, onPressed: fleet.logs.isEmpty ? null : () => copy(context, fleet.logs.join('\n'), '已复制，里面没有密码和密钥'), child: const Text('复制')),
+    ];
   }
 }
 
-class _LandingTile extends StatelessWidget {
-  const _LandingTile(this.fleet, this.landing);
-  final Fleet fleet;
-  final Landing landing;
+/// How a tunnel is doing: "8/8 在线".
+class _Badge extends StatelessWidget {
+  const _Badge(this.tunnel);
+  final Tunnel tunnel;
   @override
   Widget build(BuildContext context) {
-    final t = Theme.of(context);
-    return ListTile(
-      contentPadding: const EdgeInsets.only(left: 16, right: 4),
-      title: Text(landing.name),
-      subtitle: landing.problem.isNotEmpty
-          ? Text(landing.problem, style: TextStyle(color: t.colorScheme.error))
-          : Text(landing.received + landing.sent == 0 ? landing.address : '${landing.address}   ↓ ${size(landing.received)}  ↑ ${size(landing.sent)}'),
-      onTap: () => _port(context),
-      trailing: IconButton(tooltip: '复制地址', icon: const Icon(Icons.copy_outlined, size: 20), onPressed: () => copy(context, landing.address, '已复制 ${landing.address}')),
+    final t = tunnel;
+    if (t.state != 'connected') {
+      final text = switch (t.state) { 'connecting' => '正在连接', 'reconnecting' => '正在重连', 'error' => '没有启动', _ => '未连接' };
+      return Text(text, style: _small(context));
+    }
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      _Dot(t.paths == t.relays ? _green : t.paths > 0 ? _amber : Theme.of(context).colorScheme.error),
+      const SizedBox(width: 7),
+      Text('${t.paths}/${t.relays} 在线', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, fontFeatures: _digits)),
+    ]);
+  }
+}
+
+class _Overview extends StatelessWidget {
+  const _Overview(this.fleet);
+  final Fleet fleet;
+
+  @override
+  Widget build(BuildContext context) {
+    final update = fleet.update;
+    const line = Divider(height: 36);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      if (update != null) Note('有新版本 ${update['version']}，点这里下载', color: Theme.of(context).colorScheme.primary, icon: Icons.system_update_alt, onTap: () => launchUrl(Uri.parse(update['url'] as String), mode: LaunchMode.externalApplication)),
+      if (fleet.account case final account?) Padding(padding: const EdgeInsets.only(bottom: 14), child: Text('${account['name']} · ${_account(account)}', style: _small(context))),
+      Row(children: [_speed(context, '下载', fleet.downSpeed), _speed(context, '上传', fleet.upSpeed)]),
+      line,
+      for (final t in fleet.tunnels) ...[
+        Row(children: [Expanded(child: Text(t.name, style: _title)), _Badge(t)]),
+        const SizedBox(height: 8),
+        if (t.message.isNotEmpty) Note(t.message),
+        _grid(context, t),
+        const SizedBox(height: 14),
+      ],
+      if (fleet.tunnels.isNotEmpty) const Divider(height: 22),
+      Row(children: [
+        const Expanded(child: Text('落地', style: _title)),
+        TextButton(style: _flat, onPressed: () => attempt(context, () => fleet.run('refresh'), done: '已同步'), child: const Text('同步')),
+      ]),
+      if (fleet.tunnels.isEmpty)
+        Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text('还没有可以使用的落地', style: _small(context)))
+      else ...[
+        if (_wide(context)) const _LandingRow.header(),
+        for (final t in fleet.tunnels)
+          for (final l in t.landings) _LandingRow(fleet, l),
+        Padding(padding: const EdgeInsets.only(top: 14), child: Text('把软件里的服务器地址改成 127.0.0.1 和上面的本地端口，流量就会走隧道。', style: _small(context))),
+      ],
+    ]);
+  }
+
+  Widget _speed(BuildContext context, String label, int bytes) {
+    final [value, unit] = size(bytes).split(' ');
+    return SizedBox(
+      width: 160,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(label, style: _small(context)),
+        Row(crossAxisAlignment: CrossAxisAlignment.baseline, textBaseline: TextBaseline.alphabetic, children: [
+          Text(value, style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w600, height: 1.3, fontFeatures: _digits)),
+          const SizedBox(width: 5),
+          Text('$unit/s', style: TextStyle(fontSize: 13, color: _muted(context))),
+        ]),
+      ]),
     );
   }
 
-  Future<void> _port(BuildContext context) async {
+  /// Every line with its delay, before there is a tunnel as well.
+  Widget _grid(BuildContext context, Tunnel t) => LayoutBuilder(builder: (context, box) {
+        final columns = box.maxWidth >= 480 ? 4 : 2, width = (box.maxWidth - 24 * (columns - 1)) / columns;
+        final error = Theme.of(context).colorScheme.error;
+        return Wrap(spacing: 24, runSpacing: 6, children: [
+          for (var i = 0; i < t.relays; i++)
+            SizedBox(
+              width: width.floorToDouble(),
+              height: 24,
+              child: Row(children: [
+                _Dot(i >= t.lines.length ? Theme.of(context).colorScheme.outlineVariant : _lineColor(context, t.lines[i]), 6),
+                const SizedBox(width: 7),
+                Expanded(child: Text('线路 ${i + 1}', style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis)),
+                Text(i >= t.lines.length ? '—' : t.lines[i].delay, style: TextStyle(fontSize: 12, fontFeatures: _digits, color: i < t.lines.length && !t.lines[i].connected && !t.lines[i].connecting ? error : _muted(context))),
+              ]),
+            ),
+        ]);
+      });
+}
+
+/// "已用 12 GB / 100 GB · 2027-01-01 到期"
+String _account(Map<String, dynamic> account) {
+  final traffic = account['traffic'] as Map<String, dynamic>? ?? const {};
+  final used = traffic['used'] as int? ?? 0, limit = traffic['limit'] as int? ?? 0, expires = account['expires_at'] as int? ?? 0;
+  final until = expires == 0 ? '长期有效' : '${DateTime.fromMillisecondsSinceEpoch(expires * 1000).toString().substring(0, 10)} 到期';
+  return '已用 ${size(used)}${limit > 0 ? ' / ${size(limit)}' : ''} · $until';
+}
+
+class _LandingRow extends StatelessWidget {
+  const _LandingRow(Fleet this.fleet, Landing this.landing);
+  const _LandingRow.header() : fleet = null, landing = null;
+  final Fleet? fleet;
+  final Landing? landing;
+
+  static Widget _table(Widget toggle, Widget name, Widget port, Widget count, Widget used, Widget actions) => Row(children: [
+        SizedBox(width: 52, child: Align(alignment: Alignment.centerLeft, child: toggle)),
+        Expanded(child: name),
+        SizedBox(width: 84, child: port),
+        SizedBox(width: 60, child: count),
+        SizedBox(width: 92, child: used),
+        SizedBox(width: 80, child: Align(alignment: Alignment.centerRight, child: actions)),
+      ]);
+
+  @override
+  Widget build(BuildContext context) {
+    final fleet = this.fleet, l = landing, muted = _small(context);
+    if (fleet == null || l == null) {
+      return Column(children: [
+        SizedBox(height: 28, child: _table(const SizedBox(), Text('名称', style: muted), Text('本地端口', style: muted), Text('连接', style: muted), Text('已用流量', style: muted), const SizedBox())),
+        const Divider(height: 1),
+      ]);
+    }
+    final wide = _wide(context), used = l.sent + l.received;
+    final toggle = Semantics(
+      label: '启用 ${l.name}',
+      child: Transform.scale(
+        scale: .7,
+        alignment: Alignment.centerLeft,
+        child: Switch(value: !l.off, onChanged: (on) => attempt(context, () => fleet.run('landing', {'tunnel': l.tunnel.id, 'route': l.route, 'on': on}))),
+      ),
+    );
+    final name = Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children: [
+      Text(l.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: l.off ? _muted(context) : null)),
+      if (l.problem.isNotEmpty)
+        Text(l.problem, style: const TextStyle(fontSize: 12, color: _amber))
+      else if (!wide)
+        Text(used == 0 ? l.address : '${l.address} · ${size(used)}', style: muted)
+      else if (fleet.tunnels.length > 1)
+        Text(l.tunnel.name, style: muted),
+    ]);
+    final actions = Row(mainAxisSize: MainAxisSize.min, children: [
+      IconButton(tooltip: '复制地址', visualDensity: VisualDensity.compact, icon: const Icon(Icons.copy_outlined, size: 18), onPressed: () => copy(context, l.address, '已复制 ${l.address}')),
+      IconButton(tooltip: '修改端口', visualDensity: VisualDensity.compact, icon: const Icon(Icons.edit_outlined, size: 18), onPressed: () => _port(context, fleet, l)),
+    ]);
+    const cell = TextStyle(fontSize: 13, fontFeatures: _digits);
+    return Column(children: [
+      ConstrainedBox(
+        constraints: BoxConstraints(minHeight: wide ? 48 : 60),
+        child: wide
+            ? _table(toggle, name, Text('${l.port}', style: cell), Text('${l.connections}', style: cell), Text(size(used), style: cell), actions)
+            : Row(children: [SizedBox(width: 48, child: toggle), Expanded(child: name), actions]),
+      ),
+      const Divider(height: 1),
+    ]);
+  }
+
+  Future<void> _port(BuildContext context, Fleet fleet, Landing landing) async {
     final field = TextEditingController(text: '${landing.port}');
     final port = await showDialog<int>(
       context: context,
@@ -358,6 +516,80 @@ class _LandingTile extends StatelessWidget {
     );
     if (port == null || !context.mounted) return;
     await attempt(context, () => fleet.run('port', {'tunnel': landing.tunnel.id, 'route': landing.route, 'port': port}), done: '已保存');
+  }
+}
+
+// --- the lines ---
+
+class _Lines extends StatefulWidget {
+  const _Lines(this.fleet);
+  final Fleet fleet;
+  @override
+  State<_Lines> createState() => _LinesState();
+}
+
+class _LinesState extends State<_Lines> {
+  bool _details = false;
+
+  static Widget _row(Widget name, Widget delay, Widget down, Widget up, Widget used, Widget again) => Row(children: [
+        Expanded(flex: 5, child: name),
+        Expanded(flex: 4, child: delay),
+        Expanded(flex: 6, child: down),
+        Expanded(flex: 6, child: up),
+        Expanded(flex: 5, child: used),
+        SizedBox(width: 40, child: Align(alignment: Alignment.centerRight, child: again)),
+      ]);
+
+  @override
+  Widget build(BuildContext context) {
+    final wide = _wide(context), muted = _small(context), error = Theme.of(context).colorScheme.error;
+    final running = widget.fleet.tunnels.where((t) => t.lines.isNotEmpty);
+    if (running.isEmpty) return Text('连接后显示每条线路', style: muted);
+    const cell = TextStyle(fontSize: 13, fontFeatures: _digits);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      for (final t in running) ...[
+        Row(children: [Expanded(child: Text(t.name, style: _title)), _Badge(t)]),
+        const SizedBox(height: 4),
+        if (wide) SizedBox(height: 28, child: _row(Text('线路', style: muted), Text('延迟', style: muted), Text('下载', style: muted), Text('上传', style: muted), Text('已用流量', style: muted), Text('重连', style: muted))),
+        const Divider(height: 1),
+        for (final (i, l) in t.lines.indexed) ...[
+          SizedBox(
+            height: wide ? 44 : 56,
+            child: () {
+              final name = Row(children: [_Dot(_lineColor(context, l)), const SizedBox(width: 8), Text('线路 ${i + 1}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600))]);
+              final delay = Text(l.delay, style: cell.copyWith(color: l.connected ? null : l.connecting ? _muted(context) : error), maxLines: 1, overflow: TextOverflow.ellipsis);
+              final down = l.connected ? '${size(l.down)}/s' : '—', up = l.connected ? '${size(l.up)}/s' : '—';
+              if (wide) return _row(name, delay, Text(down, style: cell), Text(up, style: cell), Text(size(l.sent + l.received), style: cell), Text('${l.reconnects}', style: cell));
+              return Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [Expanded(child: name), delay]),
+                const SizedBox(height: 3),
+                Text('↓ $down   ↑ $up   已用 ${size(l.sent + l.received)}   重连 ${l.reconnects}', style: muted, maxLines: 1, overflow: TextOverflow.ellipsis),
+              ]);
+            }(),
+          ),
+          const Divider(height: 1),
+        ],
+        if (_details) ..._more(context, t),
+        const SizedBox(height: 22),
+      ],
+      TextButton.icon(style: _flat, onPressed: () => setState(() => _details = !_details), icon: Icon(_details ? Icons.expand_more : Icons.chevron_right, size: 18), label: const Text('详细数据')),
+    ]);
+  }
+
+  List<Widget> _more(BuildContext context, Tunnel t) {
+    final d = t.details;
+    final scheduler = switch (d['scheduler']) { 'auto' => '自动', 'aggregate' => '合并带宽', 'protect' => '优先稳定', 'weighted' => '按带宽分配', final other => '${other ?? '—'}' };
+    return [
+      for (final (name, value) in [
+        ('调度方式', scheduler),
+        ('当前连接', '${d['connections'] ?? 0}'),
+        ('重传', '${d['retransmits'] ?? 0}'),
+        ('等待确认', size(d['pending_bytes'] as int? ?? 0)),
+        ('重排缓存', size(d['reorder_bytes'] as int? ?? 0)),
+        ('重排峰值', size(d['reorder_peak'] as int? ?? 0)),
+      ])
+        SizedBox(height: 30, child: Row(children: [Expanded(child: Text(name, style: _small(context))), Text(value, style: const TextStyle(fontSize: 13, fontFeatures: _digits))])),
+    ];
   }
 }
 
@@ -406,22 +638,24 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   void _open(Widget page) => unawaited(Navigator.push(context, MaterialPageRoute<void>(builder: (_) => page)));
 
   Widget _group(String title, List<Widget> tiles) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Padding(padding: const EdgeInsets.fromLTRB(4, 16, 4, 8), child: Text(title, style: Theme.of(context).textTheme.titleSmall)),
-        Card(clipBehavior: Clip.antiAlias, child: Column(children: tiles)),
+        Padding(padding: const EdgeInsets.fromLTRB(0, 14, 0, 8), child: Text(title, style: _title)),
+        for (final t in tiles) ...[t, const Divider(height: 1)],
       ]);
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: fleet,
         builder: (context, _) {
-          return Page(title: '设置', children: [
+          return Column(children: [
             _group('订阅', [
-              ListTile(leading: const Icon(Icons.cloud_outlined), title: Text(fleet.panelName), subtitle: Text(fleet.site)),
-              ListTile(leading: const Icon(Icons.link), title: const Text('更换订阅链接'), trailing: const Icon(Icons.chevron_right), onTap: () => _open(SubscribePage(fleet: fleet, change: true))),
-              ListTile(leading: const Icon(Icons.delete_outline), title: const Text('删除订阅'), onTap: _remove),
+              ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.cloud_outlined), title: Text(fleet.panelName), subtitle: Text(fleet.site)),
+              if (fleet.account case final account?) ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.person_outline), title: Text('${account['name']}'), subtitle: Text(_account(account))),
+              ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.link), title: const Text('更换订阅链接'), trailing: const Icon(Icons.chevron_right), onTap: () => _open(SubscribePage(fleet: fleet, change: true))),
+              ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.delete_outline), title: const Text('删除订阅'), onTap: _remove),
             ]),
             _group('运行', [
               SwitchListTile(
+                contentPadding: EdgeInsets.zero,
                 secondary: const Icon(Icons.power_settings_new),
                 title: const Text('开机自动启动'),
                 subtitle: const Text('按上次的状态，自动连接'),
@@ -434,17 +668,17 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
                       },
               ),
               if (_unrestricted == false)
-                ListTile(leading: const Icon(Icons.battery_saver_outlined), title: const Text('允许后台运行'), subtitle: const Text('否则锁屏后，系统可能会断开隧道'), trailing: const Icon(Icons.chevron_right), onTap: () => attempt(context, widget.background.askUnrestricted)),
-              ListTile(leading: const Icon(Icons.article_outlined), title: const Text('日志'), trailing: const Icon(Icons.chevron_right), onTap: () => _open(LogPage(fleet: fleet))),
+                ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.battery_saver_outlined), title: const Text('允许后台运行'), subtitle: const Text('否则锁屏后，系统可能会断开隧道'), trailing: const Icon(Icons.chevron_right), onTap: () => attempt(context, widget.background.askUnrestricted)),
             ]),
             _group('关于', [
               ListTile(
+                contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.info_outline),
                 title: Text('$appName ${fleet.version}'),
                 subtitle: const Text('开源软件，MIT 许可证'),
                 onTap: () => launchUrl(Uri.parse('https://github.com/Dsd1001/mpx-fleet'), mode: LaunchMode.externalApplication),
               ),
-              ListTile(leading: const Icon(Icons.description_outlined), title: const Text('开源许可'), onTap: () => showLicensePage(context: context, applicationName: appName, applicationVersion: fleet.version)),
+              ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.description_outlined), title: const Text('开源许可'), onTap: () => showLicensePage(context: context, applicationName: appName, applicationVersion: fleet.version)),
             ]),
           ]);
         },
@@ -452,21 +686,6 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
 
   Future<void> _remove() async {
     if (!await sure(context, '删除订阅？', '这台设备上的隧道会断开。以后可以用订阅链接重新添加。', '删除') || !mounted) return;
-    Navigator.pop(context);
     await fleet.run('unsubscribe');
   }
-}
-
-class LogPage extends StatelessWidget {
-  const LogPage({super.key, required this.fleet});
-  final Fleet fleet;
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-        listenable: fleet,
-        builder: (context, _) => Page(
-          title: '日志',
-          actions: [IconButton(tooltip: '复制', icon: const Icon(Icons.copy_outlined), onPressed: () => copy(context, fleet.logs.join('\n'), '已复制，里面没有密码和密钥'))],
-          children: [SelectableText(fleet.logs.isEmpty ? '还没有日志' : fleet.logs.reversed.join('\n'), style: const TextStyle(fontSize: 13, height: 1.7))],
-        ),
-      );
 }

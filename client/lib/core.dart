@@ -101,11 +101,29 @@ class Landing {
         connections = j['connections'] as int,
         sent = j['sent'] as int,
         received = j['received'] as int,
+        off = j['off'] == true,
         problem = j['problem'] as String? ?? '';
   final Tunnel tunnel;
+  final bool off;
   final String route, name, problem;
   final int port, panelPort, connections, sent, received;
   String get address => '127.0.0.1:$port';
+}
+
+/// The connection over one relay.
+class Line {
+  Line(Map<String, dynamic> j)
+      : connected = j['connected'] as bool,
+        connecting = j['connecting'] == true,
+        rtt = (j['rtt_ms'] as num).toDouble(),
+        sent = j['sent'] as int,
+        received = j['received'] as int,
+        reconnects = j['reconnects'] as int;
+  final bool connected, connecting;
+  final double rtt;
+  final int sent, received, reconnects;
+  int up = 0, down = 0; // a second
+  String get delay => connected ? '${rtt.round()} ms' : connecting ? '连接中' : '离线';
 }
 
 class Tunnel {
@@ -116,12 +134,14 @@ class Tunnel {
         message = j['message'] as String? ?? '',
         paths = j['paths'] as int,
         relays = j['relays'] as int,
-        rtt = (j['rtt_ms'] as num?)?.toDouble() ?? 0 {
+        lines = [for (final l in j['lines'] as List) Line(l as Map<String, dynamic>)],
+        details = j['details'] as Map<String, dynamic>? ?? const {} {
     landings = [for (final e in j['entries'] as List) Landing(this, e as Map<String, dynamic>)];
   }
   final String id, name, state, message;
   final int paths, relays;
-  final double rtt;
+  final List<Line> lines;
+  final Map<String, dynamic> details;
   late final List<Landing> landings;
 }
 
@@ -174,8 +194,9 @@ class Fleet extends ChangeNotifier {
     if (j is! Map<String, dynamic>) return;
     if (j['state'] case final Map<String, dynamic> s) {
       _state = s;
+      final before = tunnels;
       tunnels = [for (final t in s['tunnels'] as List) Tunnel(t as Map<String, dynamic>)];
-      _measure();
+      _measure(before);
       ready = true;
       notifyListeners();
     } else if (j['log'] case final Map<String, dynamic> l) {
@@ -193,7 +214,7 @@ class Fleet extends ChangeNotifier {
     }
   }
 
-  void _measure() {
+  void _measure(List<Tunnel> old) {
     var up = 0, down = 0;
     for (final l in tunnels.expand((t) => t.landings)) {
       up += l.sent;
@@ -201,7 +222,19 @@ class Fleet extends ChangeNotifier {
     }
     final now = DateTime.now(), before = _measured;
     final ms = before == null ? 0 : now.difference(before).inMilliseconds;
-    if (ms > 0 && ms < 400) return; // an extra state after a command
+    if (ms > 0 && ms < 400) {
+      // An extra state after a command: the speeds stay.
+      _eachLine(old, (was, l) {
+        l.up = was.up;
+        l.down = was.down;
+      });
+      return;
+    }
+    _eachLine(_lastMeasured, (was, l) {
+      l.up = l.sent > was.sent ? (l.sent - was.sent) * 1000 ~/ ms.clamp(400, 1500) : 0;
+      l.down = l.received > was.received ? (l.received - was.received) * 1000 ~/ ms.clamp(400, 1500) : 0;
+    });
+    _lastMeasured = tunnels;
     upSpeed = ms > 0 && up > _sent ? (up - _sent) * 1000 ~/ ms.clamp(400, 1500) : 0;
     downSpeed = ms > 0 && down > _received ? (down - _received) * 1000 ~/ ms.clamp(400, 1500) : 0;
     _sent = up;
@@ -212,11 +245,26 @@ class Fleet extends ChangeNotifier {
     _idle = Timer(const Duration(milliseconds: 2500), () {
       if (upSpeed + downSpeed == 0) return;
       upSpeed = downSpeed = 0;
+      for (final l in tunnels.expand((t) => t.lines)) {
+        l.up = l.down = 0;
+      }
       notifyListeners();
     });
   }
 
   Timer? _idle;
+  List<Tunnel> _lastMeasured = const [];
+
+  void _eachLine(List<Tunnel> old, void Function(Line was, Line now) what) {
+    for (final t in tunnels) {
+      for (final o in old) {
+        if (o.id != t.id || o.lines.length != t.lines.length) continue;
+        for (final (i, l) in t.lines.indexed) {
+          what(o.lines[i], l);
+        }
+      }
+    }
+  }
 
   Future<dynamic> run(String command, [Map<String, Object?> more = const {}]) async {
     final id = ++_next, c = Completer<dynamic>();

@@ -217,6 +217,13 @@ func (a *Agent) withPorts(c client.TunnelConfig) client.TunnelConfig {
 	return c
 }
 
+// running is what the engine gets: withPorts, less what is switched off here.
+func (a *Agent) running(c client.TunnelConfig) client.TunnelConfig {
+	c = a.withPorts(c)
+	c.Landings.Entries = slices.DeleteFunc(c.Landings.Entries, func(e client.Entry) bool { return slices.Contains(a.state.Off, c.ID+"/"+e.Route) })
+	return c
+}
+
 // apply makes what runs match the configuration. The caller holds mu; the
 // events of a tunnel need only the lock of its runner.
 func (a *Agent) apply() {
@@ -226,7 +233,7 @@ func (a *Agent) apply() {
 	if a.parent != nil && a.state.Connect {
 		for _, c := range tunnels {
 			if broken[c.ID] == "" {
-				want[c.ID] = a.withPorts(c)
+				want[c.ID] = a.running(c)
 			}
 		}
 	}
@@ -303,8 +310,11 @@ func (a *Agent) event(r *runner, e client.Event) {
 	case "warning", "config_applied":
 		line = name + "：" + e.Message
 	}
-	if e.Entries != nil {
+	switch {
+	case e.Kind == "listening" || e.Kind == "stats":
 		r.last = e
+	case e.Entries != nil: // the lines go on as they were
+		r.last.Entries = e.Entries
 	}
 	r.mu.Unlock()
 	if line != "" {
@@ -322,6 +332,7 @@ type Command struct {
 	Tunnel string          `json:"tunnel,omitempty"`
 	Route  string          `json:"route,omitempty"`
 	Port   int             `json:"port,omitempty"`
+	On     bool            `json:"on,omitempty"`
 }
 
 type Reply struct {
@@ -364,6 +375,8 @@ func (a *Agent) do(ctx context.Context, c Command) (any, error) {
 		return a.Snapshot(), nil
 	case "port":
 		return nil, a.setPort(c.Tunnel, c.Route, c.Port)
+	case "landing":
+		return nil, a.setLanding(c.Tunnel, c.Route, c.On)
 	}
 	return nil, invalid("不认识的命令：" + c.Do)
 }
@@ -387,7 +400,7 @@ func (a *Agent) subscribe(ctx context.Context, pasted string) error {
 	defer a.mu.Unlock()
 	next := state{Link: link, Connect: a.state.Connect}
 	if site(link) == site(a.state.Link) {
-		next.Ports = a.state.Ports // the same panel, with another link
+		next.Ports, next.Off = a.state.Ports, a.state.Off // the same panel, with another link
 	}
 	a.state, a.problem = next, ""
 	a.log("已添加订阅 " + c.Name)
@@ -456,6 +469,26 @@ func (a *Agent) setPort(tunnel, route string, port int) error {
 	return nil
 }
 
+// setLanding switches a landing on or off on this device.
+func (a *Agent) setLanding(tunnel, route string, on bool) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	tunnels, _ := a.tunnels()
+	if !slices.ContainsFunc(tunnels, func(c client.TunnelConfig) bool {
+		return c.ID == tunnel && slices.ContainsFunc(c.Landings.Entries, func(e client.Entry) bool { return e.Route == route })
+	}) {
+		return invalid("没有这个落地")
+	}
+	key := tunnel + "/" + route
+	a.state.Off = slices.DeleteFunc(slices.Clone(a.state.Off), func(k string) bool { return k == key })
+	if !on {
+		a.state.Off = append(a.state.Off, key)
+	}
+	a.save()
+	a.apply()
+	return nil
+}
+
 // update is the newer client in the subscription, if there is one.
 func (a *Agent) update() *Download {
 	if a.state.Config == nil {
@@ -489,18 +522,41 @@ type Entry struct {
 	Connections int64  `json:"connections"`
 	Sent        uint64 `json:"sent"`
 	Received    uint64 `json:"received"`
+	Off         bool   `json:"off,omitempty"` // switched off on this device
 	Problem     string `json:"problem,omitempty"`
 }
 
+// Line is the connection over one relay. Its address stays out of sight.
+type Line struct {
+	Connecting bool    `json:"connecting,omitempty"` // for the first time; otherwise it is offline
+	Connected  bool    `json:"connected"`
+	RTT        float64 `json:"rtt_ms"`
+	Sent       uint64  `json:"sent"`
+	Received   uint64  `json:"received"`
+	Reconnects uint64  `json:"reconnects"`
+}
+
+// Details are for whoever looks into the speed of a tunnel.
+type Details struct {
+	Scheduler   string `json:"scheduler"`
+	Connections int64  `json:"connections"`
+	Retransmits uint64 `json:"retransmits"`
+	Pending     int    `json:"pending_bytes"`
+	Reorder     int    `json:"reorder_bytes"`
+	ReorderPeak int    `json:"reorder_peak"`
+}
+
 type TunnelView struct {
-	ID      string  `json:"id"`
-	Name    string  `json:"name"`
-	State   string  `json:"state"` // off, connecting, connected, reconnecting, error
-	Message string  `json:"message,omitempty"`
-	Paths   int     `json:"paths"`  // relays in use
-	Relays  int     `json:"relays"` // relays configured
-	RTT     float64 `json:"rtt_ms,omitempty"`
-	Entries []Entry `json:"entries"`
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	State   string   `json:"state"` // off, connecting, connected, reconnecting, error
+	Message string   `json:"message,omitempty"`
+	Paths   int      `json:"paths"`  // relays in use
+	Relays  int      `json:"relays"` // relays configured
+	RTT     float64  `json:"rtt_ms,omitempty"`
+	Lines   []Line   `json:"lines"` // one for every relay, while there is a tunnel
+	Details *Details `json:"details,omitempty"`
+	Entries []Entry  `json:"entries"`
 }
 
 type Snapshot struct {
@@ -527,7 +583,7 @@ func (a *Agent) Snapshot() Snapshot {
 	}
 	tunnels, _ := a.tunnels()
 	for _, c := range tunnels {
-		view := TunnelView{ID: c.ID, Name: c.Name, State: "off", Relays: len(c.Tunnel.Relays), Entries: []Entry{}}
+		view := TunnelView{ID: c.ID, Name: c.Name, State: "off", Relays: len(c.Tunnel.Relays), Lines: []Line{}, Entries: []Entry{}}
 		status := map[string]client.EntryStatus{}
 		if r := a.runners[c.ID]; r != nil {
 			r.mu.Lock()
@@ -535,14 +591,22 @@ func (a *Agent) Snapshot() Snapshot {
 			for _, e := range r.last.Entries {
 				status[e.Route] = e
 			}
+			for range c.Tunnel.Relays {
+				view.Lines = append(view.Lines, Line{Connecting: true})
+			}
 			for _, p := range r.last.PathStats {
 				if p.RTTMS > 0 && (view.RTT == 0 || p.RTTMS < view.RTT) {
 					view.RTT = p.RTTMS
 				}
+				if p.ID >= 1 && p.ID <= len(view.Lines) {
+					view.Lines[p.ID-1] = Line{Connected: p.Connected, Connecting: p.Connections == 0 && p.DialAttempts < 2, RTT: p.RTTMS, Sent: p.Sent, Received: p.Received, Reconnects: max(p.Connections, 1) - 1}
+				}
 			}
+			l := r.last
+			view.Details = &Details{Scheduler: string(l.EffectiveSchedulerMode), Connections: l.Connections, Retransmits: l.Retransmits, Pending: l.PendingBytes, Reorder: l.ReorderBytes, ReorderPeak: l.ReorderPeak}
 			r.mu.Unlock()
 			if view.State != "connected" {
-				view.Paths, view.RTT = 0, 0
+				view.Paths, view.RTT, view.Lines, view.Details = 0, 0, []Line{}, nil
 			}
 		}
 		if message := a.broken[c.ID]; message != "" {
@@ -555,7 +619,7 @@ func (a *Agent) Snapshot() Snapshot {
 			if problem != "" {
 				problem = fmt.Sprintf("端口 %d 被其他程序占用，请换一个", own[i].ListenPort)
 			}
-			view.Entries = append(view.Entries, Entry{Route: e.Route, Name: e.Name, Port: own[i].ListenPort, PanelPort: e.ListenPort, Connections: now.Connections + now.UDPFlows, Sent: now.Sent, Received: now.Received, Problem: problem})
+			view.Entries = append(view.Entries, Entry{Route: e.Route, Name: e.Name, Port: own[i].ListenPort, PanelPort: e.ListenPort, Connections: now.Connections + now.UDPFlows, Sent: now.Sent, Received: now.Received, Off: slices.Contains(a.state.Off, c.ID+"/"+e.Route), Problem: problem})
 		}
 		s.Tunnels = append(s.Tunnels, view)
 	}

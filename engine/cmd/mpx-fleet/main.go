@@ -26,12 +26,13 @@ import (
 const usage = `MPX Fleet 客户端
 
   sudo mpx-fleet install      装成开机自动运行的服务，并添加订阅
-  mpx-fleet status            查看账号、落地和本地端口
+  mpx-fleet status            查看账号、线路延迟、落地和本地端口
   mpx-fleet sub [订阅链接]    添加或更换订阅
   mpx-fleet update            马上同步一次（平时会自动同步）
   mpx-fleet connect           连接
   mpx-fleet disconnect        断开
   mpx-fleet port 落地 端口    换一个本地端口，端口填 0 恢复面板设置的
+  mpx-fleet off 落地          在这台设备上停用一个落地，on 启用
   mpx-fleet logs              查看日志
   mpx-fleet remove            删除订阅
   sudo mpx-fleet uninstall    卸载

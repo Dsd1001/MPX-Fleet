@@ -2,10 +2,14 @@ package fleet
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/Dsd1001/mpx-fleet/engine/client"
+	"github.com/Dsd1001/mpx-fleet/engine/multipath"
 )
 
 const tunnelText = `{"schema_version":4,"kind":"tunnel","id":"1","name":"T","tunnel":{"transport_key":"0000000000000000000000000000000000000000000000000000000000000001","scheduler_mode":"auto","relays":[{"host":"127.0.0.1","port":9}]},"landings":{"entries":[{"route":"l1","name":"A","listen_port":21001},{"route":"l2","name":"B","listen_port":21002}]}}`
@@ -101,9 +105,16 @@ func TestAgent(t *testing.T) {
 	status = "active"
 	want(Command{Do: "subscribe", Link: p.URL + "/s/xyz?flag=clash&x=1"}, "")
 	want(Command{Do: "port", Tunnel: "1", Route: "l1", Port: 21003}, "")
+	want(Command{Do: "landing", Tunnel: "1", Route: "l3"}, "invalid")
+	want(Command{Do: "landing", Tunnel: "1", Route: "l1"}, "")
+	want(Command{Do: "landing", Tunnel: "1", Route: "l2"}, "")
+	want(Command{Do: "landing", Tunnel: "1", Route: "l2", On: true}, "")
 	want(Command{Do: "subscribe", Link: p.URL + "/api/v1/mpx/sub/abc"}, "")
-	if s = a.Snapshot(); s.Tunnels[0].Entries[0].Port != 21003 {
-		t.Fatal("another link of the same panel loses the ports")
+	if s = a.Snapshot(); s.Tunnels[0].Entries[0].Port != 21003 || !s.Tunnels[0].Entries[0].Off || s.Tunnels[0].Entries[1].Off {
+		t.Fatalf("another link of the same panel loses the settings: %+v", s)
+	}
+	if c, _ := a.tunnels(); len(a.running(c[0]).Landings.Entries) != 1 {
+		t.Fatal("a landing that is off still runs")
 	}
 	p.Close()
 	a.refresh(ctx)
@@ -116,5 +127,22 @@ func TestAgent(t *testing.T) {
 	want(Command{Do: "unsubscribe"}, "")
 	if s = open().Snapshot(); s.Subscribed || len(s.Tunnels) != 0 {
 		t.Fatalf("unsubscribed: %+v", s)
+	}
+}
+
+// Another port must not look as if every line were lost.
+func TestLinesStayWhileLandingsChange(t *testing.T) {
+	a := &Agent{log: func(string) {}, device: Device{}, state: state{Link: "https://p/s/x", Config: &Config{Tunnels: []json.RawMessage{json.RawMessage(tunnelText)}}}}
+	r := &runner{}
+	a.runners = map[string]*runner{"1": r}
+	a.event(r, client.Event{Kind: "stats", Paths: 1, Entries: []client.EntryStatus{{Route: "l1"}}, PathStats: []multipath.PathStats{{ID: 1, Connected: true, RTTMS: 38, Connections: 3}}})
+	a.event(r, client.Event{Kind: "config_applied", Entries: []client.EntryStatus{{Route: "l1", Sent: 5}}})
+	v := a.Snapshot().Tunnels[0]
+	if v.Paths != 1 || len(v.Lines) != 1 || !v.Lines[0].Connected || v.Lines[0].Reconnects != 2 || v.Entries[0].Sent != 5 {
+		t.Fatalf("%+v", v)
+	}
+	a.event(r, client.Event{Kind: "reconnecting"})
+	if v = a.Snapshot().Tunnels[0]; v.Paths != 0 || len(v.Lines) != 0 {
+		t.Fatalf("reconnecting: %+v", v)
 	}
 }

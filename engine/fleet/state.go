@@ -12,6 +12,7 @@ type state struct {
 	Link    string         `json:"link,omitempty"`
 	Connect bool           `json:"connect,omitempty"`
 	Ports   map[string]int `json:"ports,omitempty"` // "tunnel/route": the port chosen on this device
+	Off     []string       `json:"off,omitempty"`   // "tunnel/route": the landings switched off on this device
 	Config  *Config        `json:"config,omitempty"`
 }
 

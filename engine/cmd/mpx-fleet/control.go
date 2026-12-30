@@ -127,24 +127,29 @@ func control(dir, command string, args []string) error {
 		}
 		fmt.Println("好了。")
 		return nil
-	case "port":
-		if len(args) != 2 {
-			return errors.New("用法：mpx-fleet port 落地名称 端口")
-		}
-		port, err := strconv.Atoi(args[1])
-		if err != nil {
-			return errors.New("端口要是数字")
+	case "port", "on", "off":
+		c := fleet.Command{Do: "landing", On: command == "on"}
+		if command == "port" {
+			if len(args) != 2 {
+				return errors.New("用法：mpx-fleet port 落地名称 端口")
+			}
+			port, err := strconv.Atoi(args[1])
+			if err != nil {
+				return errors.New("端口要是数字")
+			}
+			c = fleet.Command{Do: "port", Port: port}
+		} else if len(args) != 1 {
+			return errors.New("用法：mpx-fleet " + command + " 落地名称")
 		}
 		var s fleet.Snapshot
 		if err := send(dir, fleet.Command{Do: "state"}, &s); err != nil {
 			return err
 		}
-		c := fleet.Command{Do: "port", Port: port}
 		for _, t := range s.Tunnels {
 			for _, e := range t.Entries {
 				if e.Name == args[0] || strconv.Itoa(e.Port) == args[0] {
 					if c.Route != "" {
-						return errors.New("有同名的落地，请改用它现在的端口，例如 mpx-fleet port 21001 1080")
+						return errors.New("有同名的落地，请用它现在的端口代替名称，例如 21001")
 					}
 					c.Tunnel, c.Route = t.ID, e.Route
 				}
@@ -217,14 +222,34 @@ func status(dir string) error {
 	for _, t := range s.Tunnels {
 		fmt.Printf("\n%s：%s", t.Name, names[t.State])
 		if t.State == "connected" {
-			fmt.Printf("，中转机 %d/%d，延迟 %.0f ms", t.Paths, t.Relays, t.RTT)
+			fmt.Printf("，%d/%d 条线路在线", t.Paths, t.Relays)
 		}
 		if t.Message != "" {
 			fmt.Print("，" + t.Message)
 		}
 		fmt.Println()
+		for i, l := range t.Lines {
+			if i%4 == 0 {
+				fmt.Print("  ")
+			}
+			if l.Connected {
+				fmt.Printf("线路 %d  %.0f ms", i+1, l.RTT)
+			} else if l.Connecting {
+				fmt.Printf("线路 %d  连接中", i+1)
+			} else {
+				fmt.Printf("线路 %d  离线", i+1)
+			}
+			if i%4 == 3 || i == len(t.Lines)-1 {
+				fmt.Println()
+			} else {
+				fmt.Print("    ")
+			}
+		}
 		for _, e := range t.Entries {
 			fmt.Printf("  127.0.0.1:%-5d  %s", e.Port, e.Name)
+			if e.Off {
+				fmt.Print("    已停用")
+			}
 			if e.Sent+e.Received > 0 {
 				fmt.Printf("    ↑ %s  ↓ %s", size(int64(e.Sent)), size(int64(e.Received)))
 			}
