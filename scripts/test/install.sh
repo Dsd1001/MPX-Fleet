@@ -7,12 +7,12 @@ dir=$(cd "$1" && pwd); here=$(cd "$(dirname "$0")" && pwd); arch=amd64; [[ $(una
 ok() { echo "ok   $*"; }
 fail() { echo "FAILED $*"; journalctl -u mpx-exit -u mpx-provision -u mpx-fleet -n 40 --no-pager; exit 1; }
 until_ok() { local what=$1; shift; for _ in $(seq 60); do "$@" >/dev/null 2>&1 && { ok "$what"; return; }; sleep 0.5; done; fail "$what"; }
-work=$(mktemp -d); trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$work"' EXIT; cd "$work"
+work=$(mktemp -d); trap 'kill $(jobs -p) 2>/dev/null || true; umount "$work/noexec" 2>/dev/null || true; rm -rf "$work"' EXIT; cd "$work"
 exit_=(bash "$dir/install-exit.sh") panel=(bash "$dir/install-provision.sh")
 
 for s in exit provision; do bash "$dir/install-$s.sh" help | grep -q install || fail "help of $s"; done
 "${exit_[@]}" install --sync http://127.0.0.1:18080/api/v1/sync/0123456789abcdef#0123456789abcdef0123456789abcdef > out 2>&1 && fail "an address that does not answer"
-[[ ! -e /etc/mpx-exit && ! -e /usr/local/bin/mpx-exit ]] || fail "left something behind"; ok "an exit without a panel is not installed"
+[[ ! -e /etc/mpx-exit && ! -e /usr/local/bin/mpx-exit && ! -e /usr/local/bin/mpx-exit.new ]] || fail "left something behind"; ok "an exit without a panel is not installed"
 
 "${panel[@]}" install --port 18080 > out || fail "$(cat out)"; ok "panel installed"
 password=$(sed -n 's/.*管理员密码：\([^[:cntrl:]]*\).*/\1/p' out)
@@ -31,7 +31,9 @@ call /api/admin/relays/save '{"tunnel_id":1,"name":"R","host":"127.0.0.1","port"
 call /api/admin/landings/save '{"tunnel_id":1,"name":"web","address":"127.0.0.1:18000","local_port":21001,"enabled":true,"groups":[1]}' > /dev/null
 call /api/admin/users/save '{"name":"alice","password":"correct horse","group_id":1,"device_limit":3}' > /dev/null
 sync=$(call /api/admin/tunnels | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["sync"])')
-"${exit_[@]}" install --sync "$sync" > out || fail "$(cat out)"; grep -q 18849 out || fail "the port is not shown"; ok "exit installed"
+# Some servers let nothing run from the folder for temporary files.
+mkdir noexec; mount -t tmpfs -o noexec tmpfs noexec
+TMPDIR=$work/noexec "${exit_[@]}" install --sync "$sync" > out || fail "$(cat out)"; grep -q 18849 out || fail "the port is not shown"; ok "exit installed"
 grep -q "${sync##*#}" out && fail "the sync address is printed"
 [[ $(stat -c %a /etc/mpx-exit/config.json) == 600 && $(ps -o user= -C mpx-exit) != root ]] || fail "rights"; ok "the exit is not root, its address is private"
 

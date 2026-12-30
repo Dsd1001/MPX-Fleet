@@ -8,7 +8,7 @@ say() { printf '%s\n' "$*"; }
 good() { printf '\033[32m%s\033[0m\n' "$*"; }
 warn() { printf '\033[33m%s\033[0m\n' "$*"; }
 die() { printf '\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
-make_work() { [[ -n $WORK ]] || { WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT; }; }
+make_work() { [[ -n $WORK ]] || { WORK=$(mktemp -d); trap 'rm -rf "$WORK" "$BIN.new"' EXIT; }; }
 
 ask() { # 提示 默认值
     local answer

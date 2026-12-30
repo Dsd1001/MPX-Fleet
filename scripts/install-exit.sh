@@ -97,11 +97,13 @@ do_install() {
     installed && { say "已经装好了。"; do_info; return; }
     [[ ! -e $BIN && ! -e $UNIT ]] || die "$BIN 或 $UNIT 已经存在，但不是用这个脚本装的，没有改动。"
     get_program
-    get_sync "$WORK/program"
+    # 有些服务器不允许运行 /tmp 里的程序，所以在安装的位置检查同步地址。
+    install -m 755 "$WORK/program" "$BIN.new"
+    get_sync "$BIN.new"
     ! port_busy "$PORT" || die "端口 $PORT 已被这台服务器上的其他程序占用。请在后台把隧道的出口端口换一个，再运行一次。"
     install -d -m 700 /etc/mpx-exit
     install -m 600 "$WORK/config.json" "$CONFIG"
-    install -m 755 "$WORK/program" "$BIN"
+    mv -f "$BIN.new" "$BIN"
     # 服务自己没有权限加载 BBR，所以在这里加载，并在开机时加载。
     if modprobe tcp_bbr 2>/dev/null; then echo tcp_bbr >/etc/modules-load.d/mpx-exit.conf; chmod 644 /etc/modules-load.d/mpx-exit.conf; fi
     write_unit
