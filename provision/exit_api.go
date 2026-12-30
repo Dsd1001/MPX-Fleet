@@ -43,6 +43,7 @@ const exitTimeout = 45 * time.Second
 func (e *exitState) online() bool { return e != nil && time.Since(e.seen) < exitTimeout }
 
 type exitReport struct {
+	Time                             int64
 	Version, Boot, Revision, Problem string
 	Users                            []struct {
 		ID                   string
@@ -58,21 +59,35 @@ type exitUser struct {
 	Access  int    `json:"access"`
 }
 
-func (v *server) exitSync(r *http.Request) (any, error) {
-	var in exitReport
-	if err := body(r, &in); err != nil {
-		return nil, err
-	}
+func (v *server) exitSync(r *http.Request, body []byte) (func([]byte) []byte, any, error) {
 	var tunnel int64
-	err := v.QueryRow("SELECT id FROM tunnels WHERE token=?", r.PathValue("token")).Scan(&tunnel)
+	var secret string
+	err := v.QueryRow("SELECT id,substr(token,?) FROM tunnels WHERE substr(token,1,?)=?", exitName+1, exitName, r.PathValue("id")).Scan(&tunnel, &secret)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, errNotFound
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	plain, seal := readReport(body, secret)
+	if seal == nil {
+		return nil, nil, nil
+	}
+	out, err := v.exitAnswer(tunnel, plain, v.address(r))
+	return seal, out, err
+}
+
+func (v *server) exitAnswer(tunnel int64, plain []byte, address string) (any, error) {
+	var in exitReport
+	err := json.Unmarshal(plain, &in)
+	if err != nil {
+		return nil, invalid("出口的报告不对")
+	}
+	if time.Since(time.Unix(in.Time, 0)).Abs() > clockWindow {
+		return nil, &problem{400, "time", "出口服务器和面板的时间相差太多，请先校准时间"}
 	}
 	if in.Boot != "" {
-		if err = v.record(tunnel, in, v.address(r)); err != nil {
+		if err = v.record(tunnel, in, address); err != nil {
 			return nil, err
 		}
 	}

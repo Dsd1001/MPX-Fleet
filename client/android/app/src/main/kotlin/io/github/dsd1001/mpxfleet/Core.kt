@@ -47,15 +47,17 @@ object Core {
             while (true) {
                 val began = System.currentTimeMillis()
                 try {
+                    val key = StoreKey.get(app)
                     val p = ProcessBuilder(command).redirectErrorStream(true).apply {
                         // Collecting garbage less often saves a phone a quarter of the work.
                         environment()["GOGC"] = "400"
                         environment()["GOMEMLIMIT"] = "256MiB"
+                        environment()["MPX_STORE_KEY"] = key
                     }.start()
                     main.post { process = p }
                     p.inputStream.bufferedReader().forEachLine { line -> main.post { take(app, line) } }
                     p.waitFor()
-                } catch (e: IOException) {
+                } catch (e: Exception) { // no program, or the Keystore does not answer
                     main.post { take(app, JSONObject().put("log", JSONObject().put("at", System.currentTimeMillis() / 1000).put("text", "内核没有启动：${e.message}")).toString()) }
                 }
                 if (System.currentTimeMillis() - began > 60_000) wait = 1

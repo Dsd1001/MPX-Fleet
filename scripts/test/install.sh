@@ -11,7 +11,7 @@ work=$(mktemp -d); trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$work"' EX
 exit_=(bash "$dir/install-exit.sh") panel=(bash "$dir/install-provision.sh")
 
 for s in exit provision; do bash "$dir/install-$s.sh" help | grep -q install || fail "help of $s"; done
-"${exit_[@]}" install --sync http://127.0.0.1:18080/api/v1/mpx/exit/nothing > out 2>&1 && fail "an address that does not answer"
+"${exit_[@]}" install --sync http://127.0.0.1:18080/api/v1/sync/0123456789abcdef#0123456789abcdef0123456789abcdef > out 2>&1 && fail "an address that does not answer"
 [[ ! -e /etc/mpx-exit && ! -e /usr/local/bin/mpx-exit ]] || fail "left something behind"; ok "an exit without a panel is not installed"
 
 "${panel[@]}" install --port 18080 > out || fail "$(cat out)"; ok "panel installed"
@@ -32,7 +32,7 @@ call /api/admin/landings/save '{"tunnel_id":1,"name":"web","address":"127.0.0.1:
 call /api/admin/users/save '{"name":"alice","password":"correct horse","group_id":1,"device_limit":3}' > /dev/null
 sync=$(call /api/admin/tunnels | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["sync"])')
 "${exit_[@]}" install --sync "$sync" > out || fail "$(cat out)"; grep -q 18849 out || fail "the port is not shown"; ok "exit installed"
-grep -q "${sync##*/}" out && fail "the sync address is printed"
+grep -q "${sync##*#}" out && fail "the sync address is printed"
 [[ $(stat -c %a /etc/mpx-exit/config.json) == 600 && $(ps -o user= -C mpx-exit) != root ]] || fail "rights"; ok "the exit is not root, its address is private"
 
 mkdir site; head -c 3000000 /dev/urandom > site/file; (cd site && python3 -m http.server 18000 --bind 127.0.0.1 > /dev/null 2>&1) &
@@ -41,6 +41,8 @@ subscription=$(call "/api/admin/users/2/detail" | python3 -c 'import json,sys; p
 echo "$subscription" | "$client" install > out || fail "$(cat out)"
 grep -q '127.0.0.1:21001' out || fail "$(cat out)"; ok "client installed and subscribed"
 [[ $(ps -o user= -C mpx-fleet) != root ]] || fail "the client is root"
+grep -rqa "transport_key\|$(basename "$subscription")" /var/lib/mpx-fleet /var/lib/private/mpx-fleet /var/lib/mpx-exit /var/lib/private/mpx-exit 2>/dev/null && fail "readable on the disk"; ok "nothing readable on the disk"
+[[ $(curl -s -o /dev/null -w "%{http_code}" "$subscription") == 404 ]] || fail "the link answers a browser"; ok "a browser finds nothing at the link"
 curl -fsS --max-time 20 -o got http://127.0.0.1:21001/file && cmp got site/file || fail "the file"; ok "a file through the tunnel"
 mpx-fleet port web 1080 > /dev/null; until_ok "another local port" curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:1080/file
 systemctl restart mpx-exit mpx-fleet; until_ok "all of it after a restart" curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:1080/file

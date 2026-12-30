@@ -15,14 +15,15 @@ import (
 	"time"
 
 	"github.com/Dsd1001/mpx-fleet/engine/multipath"
+	"github.com/Dsd1001/mpx-fleet/engine/seal"
 )
 
 const (
-	apiVersion  = 1
+	apiVersion  = 2
 	maxDocument = 16 << 20
 )
 
-// document is the answer of the panel, see api/EXIT.md. New panels may add
+// document is the answer of the panel, see api/README.md. New panels may add
 // fields, so unknown ones are ignored.
 type document struct {
 	API         int           `json:"api"`
@@ -35,6 +36,9 @@ type document struct {
 	Routes      []route       `json:"routes"`
 	Access      []accessEntry `json:"access"`
 	Users       []user        `json:"users"`
+	Error       *struct {
+		Message string `json:"message"`
+	} `json:"error,omitempty"`
 }
 
 type route struct {
@@ -78,6 +82,9 @@ func decode(data []byte) (document, error) {
 	var d document
 	if err := json.Unmarshal(data, &d); err != nil {
 		return d, fmt.Errorf("面板返回的内容不是有效的 JSON：%w", err)
+	}
+	if d.Error != nil {
+		return d, errors.New(d.Error.Message)
 	}
 	if d.API != apiVersion {
 		return d, fmt.Errorf("面板使用的接口版本是 %d，这个出口程序只支持 %d", d.API, apiVersion)
@@ -130,6 +137,7 @@ func decode(data []byte) (document, error) {
 // report is sent with every request. Up and Down count since the start of this
 // process, which Boot names, so a lost answer never counts anything twice.
 type report struct {
+	Time     int64        `json:"time"`
 	Version  string       `json:"version"`
 	Boot     string       `json:"boot"`
 	Revision string       `json:"revision"`
@@ -147,7 +155,7 @@ type reportUser struct {
 
 func checkAddress(address string) error {
 	u, err := url.Parse(address)
-	if err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Host == "" || !strings.Contains(u.Path, "/exit/") {
+	if err != nil || u.Scheme != "https" && u.Scheme != "http" || u.Host == "" || strings.Trim(u.Path, "/") == "" || len(u.Fragment) < 32 {
 		return errors.New("同步地址无效，请在后台的隧道页面重新复制")
 	}
 	return nil
@@ -160,17 +168,18 @@ var client = &http.Client{
 }
 
 func exchange(ctx context.Context, address string, r report) (document, []byte, error) {
-	body, err := json.Marshal(r)
+	r.Time = time.Now().Unix()
+	plain, err := json.Marshal(r)
 	if err != nil {
 		return document{}, nil, err
 	}
+	address, secret, _ := strings.Cut(address, "#")
+	body, open := seal.NewExit(secret).Seal(plain)
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, address, bytes.NewReader(body))
 	if err != nil {
 		return document{}, nil, errors.New("同步地址无效")
 	}
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("Accept", "application/json")
-	request.Header.Set("User-Agent", "mpx-exit/"+multipath.Version)
+	request.Header.Set("Content-Type", "application/octet-stream")
 	response, err := client.Do(request)
 	if err != nil {
 		var failed *url.Error
@@ -191,6 +200,9 @@ func exchange(ctx context.Context, address string, r report) (document, []byte, 
 		return document{}, nil, fmt.Errorf("面板返回了 HTTP %d", response.StatusCode)
 	case len(data) > maxDocument:
 		return document{}, nil, errors.New("面板返回的内容过大")
+	}
+	if data, err = open(data); err != nil {
+		return document{}, nil, errors.New("面板的回复打不开。请在后台重新复制完整的同步地址，包括 # 后面的部分")
 	}
 	d, err := decode(data)
 	return d, data, err

@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
+	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/Dsd1001/mpx-fleet/engine/client"
 	"github.com/Dsd1001/mpx-fleet/engine/multipath"
+	"github.com/Dsd1001/mpx-fleet/engine/seal"
 )
 
 const (
@@ -30,11 +34,14 @@ type Device struct {
 type Agent struct {
 	dir    string
 	device Device
+	secret []byte // what the state is encrypted with
+	key    []byte // of this device, for the panel
 	log    func(string)
 	kick   chan struct{} // ask the panel now
-	key    atomic.Int64  // when a tunnel last asked for another key
+	rekey  atomic.Int64  // when a tunnel last asked for another key
 
-	asking sync.Mutex // one request at a time
+	asking sync.Mutex    // one request at a time
+	clock  time.Duration // how far the panel is ahead of this device
 
 	mu      sync.Mutex
 	state   state
@@ -47,11 +54,18 @@ type Agent struct {
 // New opens the folder where this device keeps its subscription. log gets one line
 // for whatever a user may want to know later; it never holds a secret.
 func New(dir string, device Device, log func(string)) (*Agent, error) {
-	s, err := loadState(dir)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	secret, err := storeKey(dir)
 	if err != nil {
 		return nil, err
 	}
-	return &Agent{dir: dir, device: device, log: log, kick: make(chan struct{}, 1), state: s, runners: map[string]*runner{}, broken: map[string]string{}}, nil
+	s, err := loadState(dir, secret)
+	if err != nil {
+		return nil, err
+	}
+	return &Agent{dir: dir, device: device, secret: secret, key: s.Device, log: log, kick: make(chan struct{}, 1), state: s, runners: map[string]*runner{}, broken: map[string]string{}}, nil
 }
 
 // Run keeps the configuration fresh and the tunnels running until ctx ends.
@@ -91,10 +105,10 @@ func (a *Agent) refresh(ctx context.Context) time.Duration {
 	if link == "" {
 		return time.Hour
 	}
-	c, err := fetch(ctx, link)
+	c, err := a.fetch(ctx, link, seal.Get)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if err == errGone {
+	if err == errGone || code(err) == "devices" { // or it was removed in the panel
 		a.drop(err.Error())
 		return time.Hour
 	}
@@ -133,14 +147,14 @@ func (a *Agent) setConfig(c *Config) {
 }
 
 func (a *Agent) save() {
-	if err := a.state.save(a.dir); err != nil {
+	if err := a.state.save(a.dir, a.secret); err != nil {
 		a.log("设置没有保存：" + err.Error())
 	}
 }
 
 // drop forgets the subscription and says why. The caller holds mu.
 func (a *Agent) drop(message string) {
-	a.state, a.problem = state{}, message
+	a.state, a.problem = state{Device: a.key}, message
 	a.save()
 	a.apply()
 	if message != "" {
@@ -200,7 +214,7 @@ func (a *Agent) tunnels() ([]client.TunnelConfig, map[string]string) {
 			c.ID = fmt.Sprint(i + 1)
 		}
 		if err != nil {
-			broken[c.ID] = err.Error()
+			broken[c.ID] = hide(err.Error())
 		}
 		out = append(out, c)
 	}
@@ -264,9 +278,9 @@ func (a *Agent) apply() {
 			defer close(r.done)
 			if err := client.Run(ctx, c, r.updates, func(e client.Event) { a.event(r, e) }); err != nil {
 				r.mu.Lock()
-				r.state, r.text = "error", err.Error()
+				r.state, r.text = "error", hide(err.Error())
 				r.mu.Unlock()
-				a.log(err.Error())
+				a.log(hide(err.Error()))
 			}
 		}()
 	}
@@ -278,7 +292,21 @@ func equal(a, b client.TunnelConfig) bool {
 	return string(x) == string(y)
 }
 
+var addresses = regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}\b|\[[0-9a-fA-F:.]+(%\w+)?\]`)
+
+// hide takes the addresses of others out of a message. The ones of this device
+// may help whoever reads it.
+func hide(text string) string {
+	return addresses.ReplaceAllStringFunc(text, func(s string) string {
+		if ip := net.ParseIP(strings.Trim(s, "[]")); ip != nil && (ip.IsLoopback() || ip.IsUnspecified()) {
+			return s
+		}
+		return "***"
+	})
+}
+
 func (a *Agent) event(r *runner, e client.Event) {
+	e.Message = hide(e.Message)
 	r.mu.Lock()
 	before, name := r.state, r.config.Name
 	line := ""
@@ -296,8 +324,8 @@ func (a *Agent) event(r *runner, e client.Event) {
 		switch e.Reason {
 		case "key":
 			text = "密钥已更换，正在取新的配置"
-			if now := time.Now().UnixNano(); now-a.key.Load() > int64(keyThrottle) {
-				a.key.Store(now)
+			if now := time.Now().UnixNano(); now-a.rekey.Load() > int64(keyThrottle) {
+				a.rekey.Store(now)
 				a.ask()
 			}
 		case "devices":
@@ -365,8 +393,10 @@ func (a *Agent) do(ctx context.Context, c Command) (any, error) {
 		a.asking.Lock()
 		defer a.asking.Unlock()
 		a.mu.Lock()
-		defer a.mu.Unlock()
+		link := a.state.Link
 		a.drop("")
+		a.mu.Unlock()
+		a.release(ctx, link)
 		return nil, nil
 	case "connect", "disconnect":
 		return nil, a.connect(c.Do == "connect")
@@ -381,6 +411,16 @@ func (a *Agent) do(ctx context.Context, c Command) (any, error) {
 	return nil, invalid("不认识的命令：" + c.Do)
 }
 
+// release gives the place of this device back. If the panel does not hear it,
+// the place is free after some weeks. The caller holds asking.
+func (a *Agent) release(ctx context.Context, link string) {
+	if link != "" {
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		a.fetch(ctx, link, seal.Release)
+	}
+}
+
 // subscribe takes over a subscription once it has arrived.
 func (a *Agent) subscribe(ctx context.Context, pasted string) error {
 	link, err := readLink(pasted)
@@ -389,7 +429,7 @@ func (a *Agent) subscribe(ctx context.Context, pasted string) error {
 	}
 	a.asking.Lock()
 	defer a.asking.Unlock()
-	c, err := fetch(ctx, link)
+	c, err := a.fetch(ctx, link, seal.Get)
 	if err == errGone {
 		return invalid("订阅链接无效或已重置，请重新复制")
 	}
@@ -397,8 +437,12 @@ func (a *Agent) subscribe(ctx context.Context, pasted string) error {
 		return err
 	}
 	a.mu.Lock()
+	old := a.state.Link
+	if old != "" && site(old) != site(link) {
+		defer a.release(ctx, old)
+	}
 	defer a.mu.Unlock()
-	next := state{Link: link, Connect: a.state.Connect}
+	next := state{Device: a.key, Link: link, Connect: a.state.Connect}
 	if site(link) == site(a.state.Link) {
 		next.Ports, next.Off = a.state.Ports, a.state.Off // the same panel, with another link
 	}

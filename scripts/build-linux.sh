@@ -10,9 +10,8 @@ engine=github.com/Dsd1001/mpx-fleet/engine/multipath
 export GOOS=linux CGO_ENABLED=0
 for arch in amd64 arm64; do
     export GOARCH=$arch
-    for program in mpx-exit mpx-fleet; do
-        (cd engine && go build -trimpath -buildvcs=false -ldflags "-s -w -X $engine.Version=$version -X $engine.SourceID=$commit" -o "../dist/$program-linux-$arch" ./cmd/$program)
-    done
+    ./scripts/build-core.sh linux "$arch" dist/core; mv dist/core/mpx-fleet "dist/mpx-fleet-linux-$arch"; rmdir dist/core
+    (cd engine && go build -trimpath -buildvcs=false -ldflags "-s -w -X $engine.Version=$version -X $engine.SourceID=$commit" -o "../dist/mpx-exit-linux-$arch" ./cmd/mpx-exit)
     (cd provision && go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=$version" -o "../dist/mpx-provision-linux-$arch" .)
 done
 for name in exit provision; do

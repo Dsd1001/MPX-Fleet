@@ -7,18 +7,15 @@ use Plugin\MpxFleet\Services\FormChoices;
 
 Route::pushMiddlewareToGroup('api', FormChoices::class);
 
-// See api/README.md of the project. MPX Provision has the same addresses.
-Route::prefix('api/v1/mpx')->group(function () {
-    Route::get('sub/{token}', [ApiController::class, 'subscription']);
-    Route::post('exit/{token}', [ApiController::class, 'exit']);
-});
+// For the exits. Without the secret of one it is as if there were nothing here.
+Route::any('api/v1/sync/{id}', [ApiController::class, 'sync'])->withoutMiddleware('api');
 
 Route::prefix('api/v2/' . admin_setting('secure_path', admin_setting('frontend_admin_path', hash('crc32b', config('app.key')))) . '/mpx')
     ->middleware(['admin', 'log'])
     ->group(function () {
-        foreach (['tunnel', 'relay', 'landing', 'user', 'online'] as $page) {
+        foreach (['tunnel', 'relay', 'landing', 'user', 'device', 'online'] as $page) {
             Route::get("$page/fetch", [AdminController::class, $page . 'Fetch']);
-            if ($page !== 'online') {
+            if ($page !== 'online' && $page !== 'device') {
                 Route::post("$page/save", [AdminController::class, $page . 'Save']);
             }
             if ($page !== 'user' && $page !== 'online') {

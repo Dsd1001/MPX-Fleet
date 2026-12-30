@@ -1,4 +1,4 @@
-import {h, session, client, act, toast, copy, dialog, confirmed, bytes, day, platforms, signIn} from './app.js';
+import {h, session, client, act, toast, copy, dialog, confirmed, bytes, day, platforms, deviceTable, signIn} from './app.js';
 
 const root = document.getElementById('root');
 let info = {name: 'MPX', downloads: []};
@@ -46,7 +46,7 @@ async function home() {
   const nav = h('nav', {}, Object.entries(tabs).map(([id, text]) => h('button', {class: tab === id && 'on', onclick: () => { tab = id; home(); }}, text)));
   const notice = states[a.status] && h('div', {class: 'card warn'}, states[a.status]);
   if (tab === 'landings') {
-    const entries = c.tunnels.flatMap(t => t.landings.entries.map(l => ({...l, tunnel: t.name})));
+    const entries = c.landings;
     page.append(...[notice, h('div', {class: 'card'}, h('h2', {}, '订阅链接'),
       h('p', {class: 'soft', style: 'margin-top:0'}, '复制它，粘贴到客户端里就能用。以后落地有变化，客户端会自动同步。它等同于密码，不要发给别人。'),
       h('div', {class: 'row'}, h('button', {class: 'main', onclick: () => copy(c.subscription)}, '复制订阅链接'), h('button', {class: 'bad', onclick: act(async () => {
@@ -56,7 +56,9 @@ async function home() {
       entries.length ? h('div', {class: 'scroll'}, h('table', {}, h('tr', {}, ['名称', '隧道', '本地地址', ''].map(t => h('th', {}, t))),
         entries.map(l => h('tr', {}, h('td', {}, l.name), h('td', {}, l.tunnel), h('td', {}, h('code', {}, '127.0.0.1:' + l.listen_port)),
           h('td', {class: 'act'}, h('button', {class: 'link', onclick: () => copy('127.0.0.1:' + l.listen_port)}, '复制')))))) : h('div', {class: 'empty'}, '现在没有可用的落地'),
-      h('small', {}, '在装了客户端并已连接的设备上，访问本地地址就等于访问对应的落地。')), downloads()].filter(Boolean));
+      h('small', {}, '在装了客户端并已连接的设备上，访问本地地址就等于访问对应的落地。')), h('div', {class: 'card'}, h('h2', {}, `登记的设备（${c.devices.length}${a.device_limit ? ' / ' + a.device_limit : ''}）`),
+      c.devices.length ? deviceTable(c.devices, async d => { await client('device', {id: d.id}); toast('已移除'); home(); }) : h('div', {class: 'empty'}, '还没有设备使用你的订阅'),
+      h('small', {}, '客户端第一次使用订阅时会登记，30 天没有使用的会自动移除。')), downloads()].filter(Boolean));
   } else {
     const old = h('input', {type: 'password', autocomplete: 'current-password', required: true}), next = h('input', {type: 'password', autocomplete: 'new-password', minlength: 8, required: true});
     page.append(...[notice, h('div', {class: 'card'}, h('h2', {}, a.name), h('p', {}, '权限组：' + (a.group || '无')), h('p', {}, '到期时间：' + day(a.expires_at)),

@@ -79,18 +79,18 @@ get_sync() {
             say "同步地址：在后台的「隧道」页面复制，MPX Provision 和 Xboard 都可以。"
             SYNC=$(ask "粘贴同步地址" "")
         fi
-        if [[ $SYNC =~ ^https?://[A-Za-z0-9.:_-]+/[A-Za-z0-9/_.-]*exit/[A-Za-z0-9]+$ ]]; then
+        if [[ $SYNC =~ ^https?://[A-Za-z0-9.:_-]+/[A-Za-z0-9/_.-]+#[0-9a-f]{32,}$ ]]; then
             printf '{"sync":"%s"}\n' "$SYNC" >"$WORK/config.json"
             if answer=$("$1" check <"$WORK/config.json" 2>&1); then break; fi
             warn "$answer"
         else
-            warn "这不是同步地址，它的样子是 https://面板地址/…/exit/一串字符"
+            warn "这不是同步地址，它的样子是 https://面板地址/…#一串字符，# 后面的部分也要复制"
         fi
         [[ -z $GIVEN ]] || die "没有安装。"
         SYNC=
     done
     PORT=$(sed -n 's/^listen=//p' <<<"$answer")
-    [[ $SYNC == https://* ]] || warn "注意：面板没有使用 HTTPS，密钥会明文传输。"
+    [[ $SYNC == https://* ]] || warn "注意：面板没有使用 HTTPS。同步的内容是加密的，但登录后台的密码会明文传输。"
 }
 
 do_install() {

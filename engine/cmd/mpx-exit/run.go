@@ -11,9 +11,11 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/Dsd1001/mpx-fleet/engine/multipath"
+	"github.com/Dsd1001/mpx-fleet/engine/seal"
 )
 
 const (
@@ -39,6 +41,11 @@ type exit struct {
 
 func (e *exit) logf(format string, a ...any) { fmt.Fprintf(e.out, format+"\n", a...) }
 
+func (e *exit) secret() seal.Exit {
+	_, secret, _ := strings.Cut(e.Sync, "#")
+	return seal.NewExit(secret)
+}
+
 func run(ctx context.Context, s settings, directory, statusFile string, out io.Writer) error {
 	var random [8]byte
 	if _, err := rand.Read(random[:]); err != nil {
@@ -46,8 +53,13 @@ func run(ctx context.Context, s settings, directory, statusFile string, out io.W
 	}
 	e := &exit{settings: s, boot: hex.EncodeToString(random[:]), statusFile: statusFile, out: out, earlier: map[string]multipath.UserTraffic{}}
 	if directory != "" {
-		e.cache = filepath.Join(directory, "last.json")
-		if data, err := os.ReadFile(e.cache); err == nil {
+		e.cache = filepath.Join(directory, "last.bin")
+		os.Remove(filepath.Join(directory, "last.json")) // readable, from version 1.0.0
+		data, err := os.ReadFile(e.cache)
+		if err == nil {
+			data, err = e.secret().Kept(data)
+		}
+		if err == nil {
 			// Stay on the last answer until the panel can be asked.
 			if d, err := decode(data); err == nil && !d.Unchanged {
 				if err = e.apply(ctx, d); err != nil {
@@ -99,7 +111,7 @@ func (e *exit) sync(ctx context.Context) {
 		if err = e.apply(ctx, d); err == nil {
 			e.logf("已应用配置 %s：端口 %d，%d 个落地，%d 个用户。", d.Revision, d.Listen, len(d.Routes), len(d.Users))
 			if e.cache != "" {
-				if err := writeFile(e.cache, data); err != nil {
+				if err := writeFile(e.cache, e.secret().Keep(data)); err != nil {
 					e.logf("配置没有保存：%v", err)
 				}
 			}

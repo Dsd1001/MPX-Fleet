@@ -9,36 +9,44 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/Dsd1001/mpx-fleet/engine/multipath"
+	"github.com/Dsd1001/mpx-fleet/engine/seal"
 )
 
 type panel struct {
 	*httptest.Server
+	secret  seal.Exit
 	mu      sync.Mutex
 	d       document
 	reports []report
 }
 
+const testSecret = "00112233445566778899aabbccddeeff"
+
 func newPanel(t *testing.T) *panel {
-	p := &panel{}
+	p := &panel{secret: seal.NewExit(testSecret)}
 	p.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		var got report
-		if json.NewDecoder(r.Body).Decode(&got) != nil || r.Method != "POST" {
+		body, _ := io.ReadAll(r.Body)
+		plain, answer, err := p.secret.Receive(body)
+		if err != nil || json.Unmarshal(plain, &got) != nil || got.Time == 0 || r.Method != "POST" {
 			t.Errorf("bad report")
 		}
 		p.reports = append(p.reports, got)
 		d := p.d
 		if got.Revision == d.Revision {
-			d = document{API: 1, Revision: d.Revision, Unchanged: true}
+			d = document{API: 2, Revision: d.Revision, Unchanged: true}
 		}
-		json.NewEncoder(w).Encode(d)
+		data, _ := json.Marshal(d)
+		w.Write(answer(data))
 	}))
 	t.Cleanup(p.Close)
 	return p
@@ -130,7 +138,7 @@ func TestExitFollowsThePanel(t *testing.T) {
 	keyB, _ := multipath.NewKey()
 	port := freePort(t)
 	p.set(func(d *document) {
-		*d = document{API: 1, Revision: "r", Interval: 1, Listen: port, Routes: []route{{Name: "a", TCP: a}, {Name: "b", TCP: b}},
+		*d = document{API: 2, Revision: "r", Interval: 1, Listen: port, Routes: []route{{Name: "a", TCP: a}, {Name: "b", TCP: b}},
 			Access: []accessEntry{{Routes: []string{"a", "b"}}, {Routes: []string{"b"}}}, Users: []user{{ID: "1", Key: keyA, Devices: 2, Access: 0}, {ID: "2", Key: keyB, Access: 1}}}
 	})
 	directory := t.TempDir()
@@ -139,7 +147,7 @@ func TestExitFollowsThePanel(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() {
-			done <- run(ctx, settings{p.URL + "/api/v1/mpx/exit/token"}, directory, directory+"/status.json", &log)
+			done <- run(ctx, settings{p.URL + "/api/v1/sync/token#" + testSecret}, directory, directory+"/status.json", &log)
 		}()
 		return func() {
 			cancel()
@@ -176,13 +184,16 @@ func TestExitFollowsThePanel(t *testing.T) {
 	}
 	eventually(t, "traffic was lost with the old port", func() bool { u := used("1"); return u.Up == 10 && u.Down == 10 && used("2").Up == 5 })
 	stop()
+	if data, err := os.ReadFile(directory + "/last.bin"); err != nil || bytes.Contains(data, []byte(keyA)) {
+		t.Fatal("the kept configuration is readable")
+	}
 
 	// Without the panel the last configuration is used.
 	p.Close()
 	stop = start()
 	eventually(t, "did not start without the panel", func() bool { return say(port, keyA, "b", "hello") == nil })
 	stop()
-	if text := log.String(); strings.Contains(text, "/exit/") || strings.Contains(text, keyA) {
+	if text := log.String(); strings.Contains(text, testSecret) || strings.Contains(text, keyA) {
 		t.Fatal("a secret is in the log: " + text)
 	}
 }
@@ -200,16 +211,16 @@ func (l *lockedBuffer) Write(p []byte) (int, error) {
 func (l *lockedBuffer) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
 
 func TestDocumentIsChecked(t *testing.T) {
-	good := `{"api":1,"revision":"1","listen":8849,"routes":[{"name":"a","tcp":"192.0.2.1:443"}],"access":[{"routes":["a"]}],"users":[{"id":"1","key":"k","access":0}],"later":true}`
+	good := `{"api":2,"revision":"1","listen":8849,"routes":[{"name":"a","tcp":"192.0.2.1:443"}],"access":[{"routes":["a"]}],"users":[{"id":"1","key":"k","access":0}],"later":true}`
 	if d, err := decode([]byte(good)); err != nil || d.MaxSessions == 0 {
 		t.Fatal(err)
 	}
-	for _, change := range [][2]string{{`"api":1`, `"api":2`}, {`8849`, `80`}, {`"name":"a"`, `"name":"A B"`}, {`192.0.2.1:443`, `192.0.2.1`}, {`192.0.2.1:443`, `127.0.0.1:8849`}, {`"access":0`, `"access":3`}} {
+	for _, change := range [][2]string{{`"api":2`, `"api":1`}, {`8849`, `80`}, {`"name":"a"`, `"name":"A B"`}, {`192.0.2.1:443`, `192.0.2.1`}, {`192.0.2.1:443`, `127.0.0.1:8849`}, {`"access":0`, `"access":3`}} {
 		if _, err := decode([]byte(strings.Replace(good, change[0], change[1], 1))); err == nil {
 			t.Errorf("%s accepted", change[1])
 		}
 	}
-	for _, address := range []string{"", "ftp://a/exit/x", "https://panel.example.com/"} {
+	for _, address := range []string{"", "ftp://a/exit/x", "https://panel.example.com/", "https://panel.example.com/api/v1/sync/x"} {
 		if checkAddress(address) == nil {
 			t.Errorf("%q accepted", address)
 		}

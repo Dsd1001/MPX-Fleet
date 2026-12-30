@@ -2,40 +2,27 @@
     "name": "MPX Fleet",
     "code": "mpx_fleet",
     "type": "feature",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "管理 MPX 隧道、中转机和落地，每个用户一把密钥，按用户组授权",
     "author": "Dsd1001",
     "require": { "xboard": ">=1.0.0" },
     "config": {
-        "link_base": {
-            "type": "string",
-            "default": "",
-            "label": "链接地址",
-            "description": "用户链接和出口地址开头用的网址，例如反代地址。留空就用面板自己的地址"
-        },
-        "default_devices": {
-            "type": "number",
-            "default": 3,
-            "label": "默认设备数",
-            "description": "用户和套餐都没有设置设备数时，每人在每条隧道最多几台设备"
-        },
-        "max_sessions": {
-            "type": "number",
-            "default": 1024,
-            "label": "每条隧道总设备数",
-            "description": "一条隧道的出口最多同时连接的设备，1-1024"
-        },
+        "link_base": { "type": "string", "default": "", "label": "面板地址", "description": "出口同步地址开头用的网址，例如反代地址。留空就用面板自己的地址" },
+        "default_devices": { "type": "number", "default": 3, "label": "默认设备数", "description": "用户和套餐都没有设置设备数时，每人最多登记几台设备" },
+        "max_sessions": { "type": "number", "default": 1024, "label": "每条隧道总设备数", "description": "一条隧道的出口最多同时连接的设备，1-1024" },
         "download_version": { "type": "string", "default": "", "label": "客户端版本", "description": "填了下面的下载地址时，客户端用它提醒更新，例如 1.0.0" },
         "download_windows": { "type": "string", "default": "", "label": "Windows 下载地址" },
         "download_macos": { "type": "string", "default": "", "label": "macOS 下载地址" },
         "download_android": { "type": "string", "default": "", "label": "Android 下载地址" },
-        "download_linux": { "type": "string", "default": "", "label": "Linux 下载地址" }
+        "download_linux": { "type": "string", "default": "", "label": "Linux 下载地址" },
+        "client_key": { "type": "string", "default": "", "label": "客户端公钥", "description": "只有自己编译客户端时才需要填写，平时留空" }
     },
     "admin_menus": [
         { "id": "tunnels", "title": "隧道", "path": "tunnels", "icon": "shield" },
         { "id": "relays", "title": "中转机", "path": "relays", "icon": "settings" },
         { "id": "landings", "title": "落地", "path": "landings", "icon": "package" },
-        { "id": "users", "title": "用户链接", "path": "users", "icon": "users" },
+        { "id": "users", "title": "用户", "path": "users", "icon": "users" },
+        { "id": "devices", "title": "登记的设备", "path": "devices", "icon": "smartphone" },
         { "id": "online", "title": "在线设备", "path": "online", "icon": "bar-chart-3" }
     ],
     "admin_crud": {
@@ -60,12 +47,17 @@
                 "name": { "type": "string", "label": "名称", "placeholder": "例如 香港", "required": true, "value": "" },
                 "enabled": { "type": "boolean", "label": "启用", "value": true },
                 "port": { "type": "number", "label": "出口端口", "description": "出口服务器监听的端口，中转机要转发到它", "required": true, "value": 8849 },
-                "scheduler_mode": { "type": "select", "label": "调度方式", "value": "auto", "options": [
-                    { "value": "auto", "label": "自动（推荐）" },
-                    { "value": "aggregate", "label": "叠加带宽" },
-                    { "value": "protect", "label": "优先稳定" },
-                    { "value": "weighted", "label": "按带宽分配（中转机要填下行）" }
-                ] },
+                "scheduler_mode": {
+                    "type": "select",
+                    "label": "调度方式",
+                    "value": "auto",
+                    "options": [
+                        { "value": "auto", "label": "自动（推荐）" },
+                        { "value": "aggregate", "label": "叠加带宽" },
+                        { "value": "protect", "label": "优先稳定" },
+                        { "value": "weighted", "label": "按带宽分配（中转机要填下行）" }
+                    ]
+                },
                 "groups": { "type": "groups", "label": "可用用户组", "description": "打开的组才能用这条隧道，至少开一个" },
                 "token": { "type": "string", "label": "出口同步地址", "placeholder": "保存后再打开就有", "description": "在出口服务器上运行 install-exit.sh，粘贴它。不要发给用户。改这里不起作用", "value": "" }
             },
@@ -125,8 +117,8 @@
         },
         "users": {
             "version": 1,
-            "title": "用户链接",
-            "description": "用户在客户端里粘贴 Xboard 的订阅链接就能用，一般不需要这里。点右边的编辑，可以复制单独的 MPX 链接、设置设备数、重置。",
+            "title": "用户",
+            "description": "用户在 MPX Fleet 客户端里粘贴 Xboard 的订阅链接就能用。点右边的编辑，可以设置设备数、重置。",
             "id_field": "id",
             "api": { "list": "/mpx/user/fetch", "save": "/mpx/user/save", "delete": "/mpx/user/save" },
             "columns": [
@@ -134,14 +126,30 @@
                 { "key": "email", "title": "邮箱", "type": "string", "searchable": true, "sortable": true },
                 { "key": "group_name", "title": "用户组", "type": "string" },
                 { "key": "state", "title": "隧道", "type": "string" },
-                { "key": "online", "title": "设备（在线 / 上限）", "type": "string" }
+                { "key": "registered", "title": "登记的设备 / 上限", "type": "string" },
+                { "key": "online", "title": "在线", "type": "number" }
             ],
             "form": {
-                "api_key": { "type": "text", "label": "MPX 订阅链接", "description": "只包含隧道，作用和 Xboard 的订阅链接一样。等同于密码，不要外传。改这里不起作用", "value": "" },
                 "devices": { "type": "number", "label": "设备数", "description": "填 0 就用 Xboard 里的设备数", "value": 0 },
-                "reset": { "type": "boolean", "label": "重置", "description": "更换隧道密钥，旧的 MPX 链接失效。要让 Xboard 的订阅链接也失效，请在 Xboard 的用户管理里重置订阅", "value": false }
+                "reset": { "type": "boolean", "label": "重置", "description": "更换隧道密钥，并移除登记的全部设备，正在用的设备会自动重新登记。要让订阅链接也失效，请在 Xboard 的用户管理里重置订阅", "value": false }
             },
             "actions": { "create": false, "edit": true, "delete": false }
+        },
+        "devices": {
+            "version": 1,
+            "title": "登记的设备",
+            "description": "客户端第一次使用订阅时会在这里登记，只有登记的设备能解开配置。30 天没有使用的会自动移除。移除后名额马上空出，其他设备会自动更换密钥。被移除的设备手里还有订阅链接，要彻底停用请在 Xboard 的用户管理里重置订阅。",
+            "id_field": "id",
+            "api": { "list": "/mpx/device/fetch", "save": "/mpx/device/drop", "delete": "/mpx/device/drop" },
+            "columns": [
+                { "key": "email", "title": "用户", "type": "string", "searchable": true, "sortable": true },
+                { "key": "platform", "title": "客户端", "type": "string", "searchable": true, "sortable": true },
+                { "key": "device", "title": "设备编号", "type": "string", "searchable": true },
+                { "key": "created", "title": "登记时间", "type": "string", "sortable": true },
+                { "key": "seen", "title": "最近使用", "type": "string", "sortable": true }
+            ],
+            "form": {},
+            "actions": { "create": false, "edit": false, "delete": true }
         },
         "online": {
             "version": 1,

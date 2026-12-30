@@ -1,13 +1,10 @@
 # 把引擎做进自己的客户端
 
-`mpx-fleet-core-*` 里有两个程序，选一个就行：
+`mpx-fleet-core-*` 里的 `mpx-fleet` 会同步订阅、自动更新配置、运行全部隧道，你只需要加一个界面。
 
-| 程序 | 做什么 | 适合 |
-|---|---|---|
-| `mpx-client` | 运行**一条**隧道。配置由你提供 | 想自己处理订阅和界面 |
-| `mpx-fleet` | 同步订阅、自动更新、运行**全部**隧道 | 只想加一个界面 |
+它是独立的程序，由你的客户端作为子进程启动，用标准输入和输出通信，每行一个 JSON。它不修改系统网络，不需要管理员权限。
 
-两个都是独立的程序，由你的客户端作为子进程启动，用标准输入和输出通信，每行一个 JSON。它们不修改系统网络，不需要管理员权限。
+**配置只在这个程序里面解密。** 它不会把密钥、中转机地址和订阅链接交给你的界面，也不会写进日志。面板只回应官方构建的程序，所以请直接使用发布页里的文件，不要自己编译。
 
 | 系统 | 文件 |
 |---|---|
@@ -16,76 +13,9 @@
 | macOS | `arm64/` `amd64/`，macOS 12 以上。可以用 `lipo -create` 合并，要和你的 App 一起签名 |
 | Android | `jniLibs/`，Android 7.0 以上，见[Android](#android) |
 
-iOS 不允许启动子进程，没有提供。需要的话可以直接用 Go 包 `engine/client`。
+iOS 不允许启动子进程，没有提供。
 
 许可证是 BSD 3-Clause，可以用在闭源软件里，请附上 `LICENSE`。
-
-## 取得配置
-
-用户只要给你一条订阅链接。两种面板的[接口](../api/README.md)相同，Xboard 平时用的订阅链接也可以：
-
-1. 给链接加上参数 `flag=mpx`，用 `GET` 请求，得到 `tunnels`。
-2. `tunnels` 里的**每一项原样**交给一个 `mpx-client run`。
-3. 每 60 秒重新取一次，`revision` 变了就更新引擎。
-
-已经登录 Xboard 的客户端可以直接用 `getSubscribe` 回复里的 `mpx`，内容相同。
-
-## mpx-client
-
-```
-mpx-client run          从标准输入读配置，直到收到结束信号
-mpx-client validate     只检查配置
-mpx-client version
-```
-
-启动后写入一行配置。**以后再写一行新的配置就会更新**，不需要重启：只改落地时，隧道和其他落地的连接都不会断。
-
-关闭标准输入**不会**让它停止。要停止就发送结束信号（Windows 上直接结束进程）。请确保你的程序退出时，它也会退出。
-
-```jsonc
-{
-  "schema_version": 4, "kind": "tunnel", "id": "1", "name": "香港",
-  "tunnel": {
-    "transport_key": "64 位十六进制",
-    "scheduler_mode": "auto",                       // auto aggregate protect weighted
-    "relays": [{"host": "192.0.2.10", "port": 8849}] // 1-8 台，只能是 IPv4
-  },
-  "landings": {"entries": [{"route": "l1", "name": "办公室", "listen_port": 21001}]}
-}
-```
-
-`weighted` 要求每台中转机都有 `download_mbps`。想换本地端口，直接修改 `listen_port`。
-
-输出的每一行是一个事件，看 `kind`：
-
-| `kind` | 含义 |
-|---|---|
-| `connecting` | 正在建立隧道 |
-| `listening` | 已连接 |
-| `stats` | 已连接，每秒一次，带有统计 |
-| `reconnecting` | 断开了，会一直重试。`message` 是原因 |
-| `config_applied` | 新的配置已生效 |
-| `config_rejected` | 新的配置有错，继续使用原来的 |
-| `warning` | 例如本地端口被占用，会自动重试 |
-| `error` | 无法继续，程序会退出 |
-
-`reconnecting` 的 `reason` 需要处理：
-
-- `"key"`：密钥已更换或账号不能用了，**马上重新取一次配置**。
-- `"devices"`：同时在线的设备太多。
-
-常用的统计：
-
-| 字段 | 含义 |
-|---|---|
-| `paths` | 正在使用的中转机数量 |
-| `path_stats[].rtt_ms` | 每条线路的延迟 |
-| `entries[].sent` `received` | 每个落地的上传和下载字节数 |
-| `entries[].connections` | 正在使用的连接数 |
-| `entries[].port_error` | 端口现在打不开的原因 |
-| `entries[].last_error` | 最近一次失败的原因，恢复后也会保留 |
-
-不认识的字段请忽略，以后可能增加。
 
 ## mpx-fleet agent
 
@@ -93,7 +23,7 @@ mpx-client version
 mpx-fleet agent --state <文件夹> --platform <windows|macos|android|linux> --app-version <你的版本号>
 ```
 
-`--state` 要用只有你的 App 能读的文件夹，里面有订阅链接和密钥。标准输入关闭时它会断开隧道并退出，所以不会留下孤儿进程。
+`--state` 要用只有你的 App 能读的文件夹。里面的内容是加密的，密钥由系统保管：Windows 用 DPAPI，macOS 用钥匙串，Linux 绑定这台机器。你也可以自己保管，启动时用环境变量 `MPX_STORE_KEY` 传入 64 位十六进制，Android 必须这样做。标准输入关闭时它会断开隧道并退出，所以不会留下孤儿进程。
 
 每个命令一行，`id` 由你决定，回复里会带回来：
 
@@ -106,23 +36,23 @@ mpx-fleet agent --state <文件夹> --platform <windows|macos|android|linux> --a
 
 | 命令 | 参数 | 说明 |
 |---|---|---|
-| `subscribe` | `link` | 添加或更换订阅。不带协议的链接使用 HTTPS，`flag=mpx` 会自动加上 |
-| `unsubscribe` | | 断开并删除订阅 |
+| `subscribe` | `link` | 添加或更换订阅。不带协议的链接使用 HTTPS。会占用一个设备名额 |
+| `unsubscribe` | | 断开并删除订阅，归还设备名额 |
 | `connect` `disconnect` | | 会记住，下次启动时自动恢复 |
 | `refresh` | | 马上同步一次。平时会自动同步 |
 | `port` | `tunnel` `route` `port` | 换本地端口，0 是恢复 |
 | `landing` | `tunnel` `route` `on` | 在这台设备上启用或停用一个落地，`on` 是 `true` 或 `false` |
 
-`message` 可以直接显示给用户。`code` 是接口的错误码，或 `invalid`（填写有误）、`failed`（例如连不上面板，或链接里没有 MPX 隧道）。
+`message` 可以直接显示给用户。`code` 是接口的错误码（例如 `devices`，设备登记满了），或 `invalid`（填写有误）、`failed`（例如连不上面板，或链接里没有隧道）。
 
 另外有两种主动输出的行：
 
-- `{"log": {"at": 1790000000, "text": "香港：已连接"}}`：给用户看的日志，不含密钥。
+- `{"log": {"at": 1790000000, "text": "香港：已连接"}}`：给用户看的日志，不含密钥和中转机地址。
 - `{"state": {…}}`：全部状态，变化时输出，最多每秒一次。界面只要显示最后一次的就行。
 
 ```jsonc
 {"state": {
-  "version": "1.0.0", "engine": "1.0.0",
+  "version": "1.1.0", "engine": "1.1.0",
   "subscribed": true,                // 有没有订阅
   "name": "示例面板",
   "site": "panel.example.com",       // 只有域名，不含链接
@@ -141,7 +71,7 @@ mpx-fleet agent --state <文件夹> --platform <windows|macos|android|linux> --a
     "details": {"scheduler": "auto", "connections": 2, "retransmits": 0, "pending_bytes": 0, "reorder_bytes": 0, "reorder_peak": 0},
     "entries": [{"route": "l1", "name": "办公室", "port": 1080, "panel_port": 21001, "connections": 2, "sent": 1, "received": 1, "problem": "", "off": false}]
   }],
-  "update": {"version": "1.1.0", "url": "https://…"}   // 面板设置了更新的版本时才有
+  "update": {"version": "1.2.0", "url": "https://…"}   // 面板设置了更新的版本时才有
 }}
 ```
 
@@ -161,8 +91,8 @@ Android 只允许运行随 App 安装的程序，所以文件名是 `lib*.so`，
 3. 从 `applicationInfo.nativeLibraryDir` 启动：
 
    ```kotlin
-   ProcessBuilder(File(applicationInfo.nativeLibraryDir, "libmpxclient.so").path, "run")
-       .apply { environment()["GOGC"] = "400"; environment()["GOMEMLIMIT"] = "256MiB" }
+   ProcessBuilder(File(applicationInfo.nativeLibraryDir, "libmpxfleet.so").path, "agent", "--state", …)
+       .apply { environment()["GOGC"] = "400"; environment()["GOMEMLIMIT"] = "256MiB"; environment()["MPX_STORE_KEY"] = key }
        .start()
    ```
 

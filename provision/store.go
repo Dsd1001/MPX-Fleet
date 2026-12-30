@@ -57,8 +57,14 @@ CREATE TABLE downloads(platform TEXT PRIMARY KEY, version TEXT NOT NULL, url TEX
 CREATE TABLE logs(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, admin TEXT NOT NULL, action TEXT NOT NULL);
 `
 
+const devices = `
+CREATE TABLE devices(
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, device TEXT NOT NULL,
+  platform TEXT NOT NULL, version TEXT NOT NULL, created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL, UNIQUE(user_id, device));
+`
+
 // migrations[i] brings a database from version i to i+1. Only ever append.
-var migrations = []string{schema}
+var migrations = []string{schema, devices}
 
 type store struct {
 	*sql.DB

@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+env:
+  MPX_CLIENT_KEY: ${{ secrets.MPX_CLIENT_KEY }} # what official clients sign with, see docs/BUILD.zh-CN.md
+
 jobs:
   linux:
     runs-on: ubuntu-latest
@@ -60,7 +63,6 @@ jobs:
         working-directory: client
       - run: |
           ./scripts/build-core.sh windows amd64 client/build/windows/x64/runner/Release/core
-          rm client/build/windows/x64/runner/Release/core/mpx-client.exe
           mkdir -p dist
           cd scripts && '/c/Program Files (x86)/NSIS/makensis.exe' -INPUTCHARSET UTF8 "-DVERSION=$(cat ../VERSION)" windows-installer.nsi
       - name: Install, start, quit and remove

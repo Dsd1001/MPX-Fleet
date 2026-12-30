@@ -35,7 +35,7 @@ def flows(port):
 
 class Agent:
     def __init__(self, dir, *more):
-        self.p = subprocess.Popen([f["fleet"], "agent", "--state", dir, "--platform", "linux", *more], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.p = subprocess.Popen([f["fleet"], "agent", "--state", dir, "--platform", "linux", *more], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env={**os.environ, "MPX_STORE_KEY": "ab" * 32})
         self.state, self.log, self.replies, self.n, self.raw = {}, [], queue.Queue(), 0, ""
         threading.Thread(target=self.read, daemon=True).start()
     def read(self):
@@ -58,7 +58,7 @@ os.mkdir(work + "/e"); exit.stdin.write(json.dumps({"sync": f["sync"]}).encode()
 links = f["subscriptions"] = json.loads(admin("reset"))
 a = Agent(work + "/a")
 try:
-    for bad in ("", f["url"], f["url"] + "/api/v1/mpx/sub/" + "0" * 48): r = a.do("subscribe", link=bad); ok("not a subscription", r["error"]["code"] == "invalid", r)
+    for bad in ("", f["url"], f["url"] + "/s/" + "0" * 48): r = a.do("subscribe", link=bad); ok("not a subscription", r["error"]["code"] == "invalid", r)
     r = a.do("connect"); ok("nothing to connect yet", r["error"]["code"] == "invalid", r)
     r = a.do("subscribe", link=links[0]); ok("subscribe", r["ok"] and a.do("state")["data"]["subscribed"], r)
     ok("connect", a.do("connect")["ok"])
@@ -69,12 +69,20 @@ try:
     a.do("port", tunnel=a.state["tunnels"][0]["id"], route=a.state["tunnels"][0]["entries"][0]["route"], port=0)
     ok("the port of the panel again", until(lambda: flows(mine["port"])))
     mode = lambda p: os.stat(p).st_mode & 0o777
-    ok("the subscription is private", mode(work + "/a/state.json") == 0o600)
+    ok("the subscription is private", mode(work + "/a/state.bin") == 0o600)
+    kept = b"".join(open(work + "/a/" + n, "rb").read() for n in os.listdir(work + "/a"))
+    ok("and not readable", not any(x.encode() in kept for x in ("transport_key", "relays", links[0].rsplit("/", 1)[1], mine["name"])))
     seen = json.dumps(a.state)
     for n, link in enumerate(links):
         b = Agent(work + f"/b{n}"); r = b.do("subscribe", link=" " + link + "\n"); s = b.do("state")["data"]
         ok(f"link {n + 1} on another device", r["ok"] and s["name"] and [t["id"] for t in s["tunnels"]] == [t["id"] for t in a.state["tunnels"]], r)
-        ok("ends with its client", b.close() == 0)
+        b.do("unsubscribe"); ok("ends with its client", b.close() == 0)
+    more = [Agent(work + f"/m{n}") for n in range(f["device_limit"])]
+    answers = [m.do("subscribe", link=links[0]) for m in more]
+    ok("one device too many is told so", [r["ok"] for r in answers] == [True] * (f["device_limit"] - 1) + [False] and answers[-1]["error"]["code"] == "devices", answers)
+    more[0].do("unsubscribe"); ok("another one gives its place", more[-1].do("subscribe", link=links[0])["ok"])
+    for m in more: m.do("unsubscribe"); m.close()
+    ok("no address of a relay is shown", f["relay"].split(":")[1] not in json.dumps(a.state) + "".join(a.log), a.log)
     links = json.loads(admin("reset")); ok("a reset ends the old link by itself", until(lambda: not a.state["subscribed"] and a.state["problem"], 40), a.state)
     ok("the new link", a.do("subscribe", link=links[-1])["ok"] and a.do("connect")["ok"] and until(lambda: flows(mine["port"]), 40), a.log)
     admin("disable"); a.do("refresh"); ok("disabled account", until(lambda: a.state["notice"] and a.state["tunnels"] == []), a.state)

@@ -3,6 +3,7 @@
 namespace Plugin\MpxFleet\Services;
 
 use App\Models\User;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -12,7 +13,10 @@ use Plugin\MpxFleet\Models\Tunnel;
 /** Who may use what, with which key, and the documents of api/README.md that say so. */
 class Access
 {
-    public const API = 1;
+    public const API = 2;
+
+    /** A device that was not heard of for so long gives its place away. */
+    private const DEVICE_DAYS = 30;
 
     /** The exit asks every ten seconds. */
     private const EXIT_FRESH = 45;
@@ -25,7 +29,7 @@ class Access
     {
     }
 
-    // --- keys and links ---
+    // --- keys ---
 
     private function secret(string $for): string
     {
@@ -42,35 +46,69 @@ class Access
         return $this->secret("key|{$user->id}|{$user->token}|{$extra->key_rotation}|{$tunnel->uid}");
     }
 
-    private function linkToken(object $user, object $extra): string
-    {
-        return bin2hex(pack('N', $user->id)) . substr($this->secret("link|{$user->id}|{$user->token}|{$extra->link_rotation}"), 0, 48);
-    }
-
-    public function link(User $user): string
-    {
-        return $this->url('sub/' . $this->linkToken($user, $this->extra([$user->id])[$user->id]));
-    }
-
-    public function url(string $path): string
+    /** Where the exit of this tunnel asks. What follows # is never sent. */
+    public function exitAddress(Tunnel $tunnel): string
     {
         $base = rtrim((string) ($this->config['link_base'] ?? ''), '/');
-        return ($base !== '' ? $base : url('/')) . "/api/v1/mpx/$path";
+        return ($base !== '' ? $base : url('/')) . '/api/v1/sync/' . substr($tunnel->exit_token, 0, 16) . '#' . $tunnel->exitSecret();
     }
 
-    public function byLink(string $token): ?User
-    {
-        if (!preg_match('/^[0-9a-f]{56}$/', $token) || !($user = User::find(hexdec(substr($token, 0, 8))))) {
-            return null;
-        }
-        return hash_equals($this->linkToken($user, $this->extra([$user->id])[$user->id]), $token) ? $user : null;
-    }
-
-    /** Another key and another link for this user. */
-    public static function reset(int $user): void
+    /** Another key for this user, which ends every tunnel that has the old one. */
+    public static function newKey(int $user): void
     {
         DB::table('mpx_users')->insertOrIgnore(['user_id' => $user]);
-        DB::table('mpx_users')->where('user_id', $user)->update(['key_rotation' => DB::raw('key_rotation + 1'), 'link_rotation' => DB::raw('link_rotation + 1')]);
+        DB::table('mpx_users')->where('user_id', $user)->update(['key_rotation' => DB::raw('key_rotation + 1')]);
+    }
+
+    // --- devices ---
+
+    /** Which subscription a device came with. Resetting it in Xboard ends them all. */
+    public function mark(object $user): string
+    {
+        return substr($this->secret("device|{$user->id}|{$user->token}"), 0, 16);
+    }
+
+    /** The devices that count: with the present subscription, and not forgotten. */
+    public static function registered(): Builder
+    {
+        return DB::table('mpx_devices')->where('seen_at', '>', time() - self::DEVICE_DAYS * 86400);
+    }
+
+    /** What a device gets for its question. */
+    public function answer(User $user, array $question): array
+    {
+        if ($question['op'] === Seal::RELEASE) {
+            DB::table('mpx_devices')->where('user_id', $user->id)->where('device', $question['device'])->delete();
+            return ['api' => self::API];
+        }
+        $limit = $this->devices($user, $this->extra([$user->id])[$user->id]);
+        if (!$this->admit($user, $question, $limit)) {
+            return ['error' => ['code' => 'devices', 'message' => "这条订阅最多登记 {$limit} 台设备，现在已经满了，或者这台设备已被移除。请在不用的设备上取消订阅，或请管理员移除旧设备"]];
+        }
+        return $this->config($user);
+    }
+
+    private function admit(User $user, array $question, int $limit): bool
+    {
+        return DB::transaction(function () use ($user, $question, $limit) {
+            User::whereKey($user->id)->lockForUpdate()->first(); // two new devices at once
+            $mark = $this->mark($user);
+            $now = time();
+            $own = fn() => DB::table('mpx_devices')->where('user_id', $user->id);
+            $own()->where(fn($q) => $q->where('link', '!=', $mark)->orWhere('seen_at', '<=', $now - self::DEVICE_DAYS * 86400))->delete();
+            $about = ['platform' => $question['platform'], 'version' => $question['version'], 'seen_at' => $now];
+            if ($known = $own()->where('device', $question['device'])->first()) {
+                if ($now - $known->seen_at > 600 || $known->version !== $question['version']) {
+                    $own()->where('id', $known->id)->update($about);
+                }
+                return true;
+            }
+            if ($limit > 0 && $own()->count() >= $limit) {
+                return false;
+            }
+            $own()->insert(['user_id' => $user->id, 'device' => $question['device'], 'link' => $mark, 'created_at' => $now] + $about);
+            return true;
+        });
     }
 
     // --- users ---

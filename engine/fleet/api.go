@@ -12,12 +12,15 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
+
+	"github.com/Dsd1001/mpx-fleet/engine/seal"
 )
 
 const (
-	apiVersion  = 1
+	apiVersion  = 2
 	maxResponse = 4 << 20
 )
 
@@ -75,48 +78,75 @@ var httpClient = &http.Client{Timeout: 20 * time.Second}
 
 var errGone = &Error{"not_found", "订阅链接已失效，请换成新的链接"}
 
-// fetch asks for the subscription once.
-func fetch(ctx context.Context, link string) (*Config, error) {
-	r, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
-	if err != nil {
-		return nil, invalid("订阅链接不对")
+var errNoTunnels = errors.New("这个链接里没有隧道。请确认链接是从面板里直接复制的，并且管理员已启用 MPX Fleet")
+
+// fetch asks for the subscription once. Only a signed question gets the
+// configuration, and only this device can read the answer; a panel gives
+// everything else what it always did. The caller holds asking.
+func (a *Agent) fetch(ctx context.Context, link string, op byte) (*Config, error) {
+	for again := false; ; again = true {
+		now := time.Now().Add(a.clock)
+		q, err := seal.NewRequest(a.key, Token(link), op, a.device.Platform, a.device.Version, now)
+		if err == seal.ErrNoKey {
+			return nil, errors.New("这个程序没有客户端签名，不能读取订阅。请安装官方发布的版本")
+		}
+		if err != nil {
+			return nil, err
+		}
+		r, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
+		if err != nil {
+			return nil, invalid("订阅链接不对")
+		}
+		r.Header.Set("Authorization", q.Header)
+		resp, err := httpClient.Do(r)
+		if err != nil {
+			return nil, errors.New("连不上面板：" + reason(err))
+		}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+		resp.Body.Close()
+		if err != nil || len(data) > maxResponse {
+			return nil, errors.New("面板的回复不完整")
+		}
+		if plain, err := q.Open(data); err == nil {
+			return read(plain)
+		}
+		// The panel takes no questions from another time. Go by its clock.
+		if theirs, err := http.ParseTime(resp.Header.Get("Date")); err == nil && !again && theirs.Sub(now).Abs() > time.Minute {
+			a.clock = time.Until(theirs)
+			continue
+		}
+		var answer struct {
+			Message string `json:"message"`
+		}
+		json.Unmarshal(data, &answer)
+		switch {
+		case resp.StatusCode == http.StatusForbidden && answer.Message == "token is error":
+			return nil, errGone // the words of Xboard for a link that nobody has
+		case resp.StatusCode != http.StatusOK:
+			return nil, fmt.Errorf("面板返回 HTTP %d", resp.StatusCode)
+		}
+		return nil, errNoTunnels
 	}
-	r.Header.Set("Accept", "application/json")
-	r.Header.Set("User-Agent", "mpx-fleet")
-	resp, err := httpClient.Do(r)
-	if err != nil {
-		return nil, errors.New("连不上面板：" + reason(err))
+}
+
+func read(plain []byte) (*Config, error) {
+	var c struct {
+		Config
+		Error *Error `json:"error"`
 	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
-	if err != nil || len(data) > maxResponse {
+	if json.Unmarshal(plain, &c) != nil {
 		return nil, errors.New("面板的回复不完整")
 	}
-	if resp.StatusCode != http.StatusOK {
-		var answer struct {
-			Error   json.RawMessage `json:"error"`
-			Message string          `json:"message"`
-		}
-		var e Error
-		json.Unmarshal(data, &answer)
-		json.Unmarshal(answer.Error, &e)
-		// Xboard has its own words for a link that nobody has.
-		if e.Code == "not_found" || resp.StatusCode == http.StatusForbidden && answer.Message == "token is error" {
+	if c.Error != nil {
+		if c.Error.Code == errGone.Code {
 			return nil, errGone
 		}
-		if e.Code != "" {
-			return nil, &e
-		}
-		return nil, fmt.Errorf("面板返回 HTTP %d", resp.StatusCode)
-	}
-	var c Config
-	if json.Unmarshal(data, &c) != nil || c.API == 0 {
-		return nil, errors.New("这个链接里没有 MPX 隧道。如果是 Xboard 的订阅，请管理员先启用 MPX Fleet 插件")
+		return nil, c.Error
 	}
 	if c.API != apiVersion {
 		return nil, errors.New("面板的版本和这个客户端不配套，请更新客户端")
 	}
-	return &c, nil
+	return &c.Config, nil
 }
 
 // reason leaves the address out: whoever has the link can use it.
@@ -135,8 +165,7 @@ func reason(err error) string {
 	return err.Error()
 }
 
-// readLink makes the address to ask from what someone pasted. The flag tells
-// Xboard, whose subscription serves other clients too, what is wanted.
+// readLink makes the address to ask from what someone pasted.
 func readLink(pasted string) (string, error) {
 	pasted = strings.TrimSpace(pasted)
 	if !strings.Contains(pasted, "://") {
@@ -147,9 +176,22 @@ func readLink(pasted string) (string, error) {
 		return "", invalid("这不是订阅链接。请在面板里复制完整的链接，以 https:// 开头")
 	}
 	q := u.Query()
-	q.Set("flag", "mpx")
+	q.Del("flag") // which other client the link was copied for
 	u.RawQuery, u.Fragment = q.Encode(), ""
 	return u.String(), nil
+}
+
+// Token is the part of a link that names the user. Xboard has it at the end or
+// in the query.
+func Token(link string) string {
+	u, err := url.Parse(link)
+	if err != nil {
+		return ""
+	}
+	if t := u.Query().Get("token"); t != "" {
+		return t
+	}
+	return path.Base(u.Path)
 }
 
 // site is the part of a link that may be shown.

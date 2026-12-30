@@ -60,7 +60,7 @@ class AdminController extends Controller
                     default => '正常 ' . $r['version'],
                 },
                 'devices' => array_sum(array_column($r['users'] ?? [], 'devices')),
-                'token' => $access->url('exit/' . $t->exit_token),
+                'token' => $access->exitAddress($t),
             ] + AdminHelp::switches($t->group_ids, $groups);
         });
         return AdminHelp::page($rows, $request, ['name']);
@@ -269,7 +269,9 @@ class AdminController extends Controller
                 $online[$u['id']] = ($online[$u['id']] ?? 0) + $u['devices'];
             }
         }
-        $rows = $users->map(function (User $u) use ($access, $extra, $groups, $online) {
+        $counts = Access::registered()->whereIn('user_id', $users->pluck('id'))->get(['user_id', 'link'])->groupBy('user_id')
+            ->map(fn($d, $id) => $d->where('link', $access->mark($users->find($id)))->count());
+        $rows = $users->map(function (User $u) use ($access, $extra, $groups, $online, $counts) {
             $e = $extra[$u->id];
             $config = $access->config($u);
             return [
@@ -277,9 +279,9 @@ class AdminController extends Controller
                 'email' => $u->email,
                 'group_name' => $u->group_id ? $groups[$u->group_id] ?? "#{$u->group_id}（已删除）" : '没有组',
                 'state' => ['disabled' => '账号已停用', 'expired' => '套餐已到期', 'traffic' => '流量已用完', 'no_group' => '没有可用的落地', 'active' => '可用'][$config['account']['status']],
-                'online' => ($online[$u->id] ?? 0) . ' / ' . ($access->devices($u, $e) ?: '不限'),
+                'online' => $online[$u->id] ?? 0,
                 'devices' => $e->devices,
-                'api_key' => $access->link($u),
+                'registered' => ($counts[$u->id] ?? 0) . ' / ' . ($access->devices($u, $e) ?: '不限'),
                 'reset' => false,
             ];
         });
@@ -299,7 +301,37 @@ class AdminController extends Controller
         DB::table('mpx_users')->insertOrIgnore(['user_id' => $user->id]);
         DB::table('mpx_users')->where('user_id', $user->id)->update(['devices' => $devices]);
         if ($request->boolean('reset')) {
-            Access::reset($user->id);
+            DB::table('mpx_devices')->where('user_id', $user->id)->delete();
+            Access::newKey($user->id);
+        }
+        return $this->success(true);
+    }
+
+    // --- registered devices ---
+
+    public function deviceFetch(Request $request)
+    {
+        $access = ApiController::access();
+        $rows = Access::registered()->orderByDesc('seen_at')->get();
+        $users = User::whereIn('id', $rows->pluck('user_id')->unique())->get(['id', 'email', 'token'])->keyBy('id');
+        $names = ['windows' => 'Windows', 'macos' => 'macOS', 'android' => 'Android', 'linux' => 'Linux'];
+        $rows = $rows->filter(fn($d) => isset($users[$d->user_id]) && $d->link === $access->mark($users[$d->user_id]))->map(fn($d) => [
+            'id' => $d->id,
+            'email' => $users[$d->user_id]->email,
+            'platform' => trim(($names[$d->platform] ?? $d->platform) . ' ' . $d->version),
+            'device' => substr($d->device, 0, 8),
+            'created' => date('Y-m-d H:i', $d->created_at),
+            'seen' => date('Y-m-d H:i', $d->seen_at),
+        ])->values();
+        return AdminHelp::page($rows, $request, ['email', 'platform', 'device']);
+    }
+
+    /** The key changes as well, because a removed device still knows it. */
+    public function deviceDrop(Request $request)
+    {
+        if ($d = DB::table('mpx_devices')->where('id', $request->input('id'))->first()) {
+            DB::table('mpx_devices')->where('id', $d->id)->delete();
+            Access::newKey($d->user_id);
         }
         return $this->success(true);
     }

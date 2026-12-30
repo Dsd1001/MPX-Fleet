@@ -14,30 +14,14 @@ The fixture describes a panel made only for this test:
   admin        command that changes the account: <admin> disable|enable|move|back|reset;
                reset ends the links and prints the new list of them as JSON
   counts       whether the panel counts the traffic the exit reports
-  exit, client paths of mpx-exit and mpx-client
+  exit, client, fleet, ask  paths of mpx-exit, mpx-client, mpx-fleet and mpx-ask
+  ordinary     true if the links are ordinary subscriptions that others can read
 """
-import json, os, re, shlex, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
+import base64, json, os, re, shlex, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 
 F = json.load(open(sys.argv[1]))
-BASE = F["url"] + "/api/v1/mpx"
 HEX = re.compile(r"^[0-9a-f]{64}$")
 done = 0
-
-
-def call(url, data=None):
-    headers = {"Accept": "application/json"}
-    if data is not None:
-        headers["Content-Type"] = "application/json"
-    r = urllib.request.Request(url, None if data is None else json.dumps(data).encode(), headers)
-    try:
-        with urllib.request.urlopen(r, timeout=20) as a:
-            return a.status, json.load(a)
-    except urllib.error.HTTPError as e:
-        text = e.read().decode(errors="replace")
-        try:
-            return e.code, json.loads(text)
-        except ValueError:
-            raise SystemExit(f"{url}: HTTP {e.code}, not JSON: {text[:300]}")
 
 
 def ok(what, condition, detail=""):
@@ -48,28 +32,43 @@ def ok(what, condition, detail=""):
     print("ok  ", what)
 
 
-def refused(what, answer, status, code):
-    ok(what, answer[0] == status and answer[1].get("error", {}).get("code") == code and answer[1]["error"].get("message"), answer)
+def ask(*args, text=None):
+    """What mpx-ask, which has the client key of this test, gets; None if the panel did not take it for a client."""
+    r = subprocess.run([F["ask"], *args], input=text, text=True, capture_output=True)
+    if r.returncode:
+        if not r.stderr.startswith("plain HTTP"):
+            raise SystemExit(f"{args}: {r.stderr}")
+        return None
+    return json.loads(r.stdout)
+
+
+def raw(url, data=None, **headers):
+    r = urllib.request.Request(url, data, headers)
+    try:
+        with urllib.request.urlopen(r, timeout=20) as a:
+            return a.status, a.read(), dict(a.headers)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), dict(e.headers)
 
 
 def admin(action):
     return subprocess.run(shlex.split(F["admin"]) + [action], check=True, stdout=subprocess.PIPE, text=True).stdout
 
 
-def subscription(link):
-    """As a client asks: with flag=mpx, whatever else is in the link."""
-    u = urllib.parse.urlsplit(link)
-    q = [p for p in urllib.parse.parse_qsl(u.query) if p[0] != "flag"] + [("flag", "mpx")]
-    return call(urllib.parse.urlunsplit(u._replace(query=urllib.parse.urlencode(q))))
+DEVICE = "11" * 32
 
 
-def sync(revision="", boot="", users=()):
-    return call(F["sync"], {"version": "test", "boot": boot, "revision": revision, "users": list(users)})
+def subscription(link, *more, device=DEVICE):
+    return ask("sub", link, device, *more)
+
+
+def sync(revision="", boot="", users=(), address=None, late=0):
+    return ask("sync", address or F["sync"], text=json.dumps({"time": int(time.time()) - late, "version": "test", "boot": boot, "revision": revision, "users": list(users)}))
 
 
 def config():
-    s, c = subscription(links[0])
-    assert s == 200, (s, c)
+    c = subscription(links[0])
+    assert c and "error" not in c, c
     return c
 
 
@@ -77,7 +76,7 @@ links = F["subscriptions"]
 # Configuration
 c = config()
 mine, other = F["landings"]["mine"], F["landings"]["other"]
-ok("config", c["api"] == 1 and c["name"] and isinstance(c["downloads"], list) and c["revision"] and c["interval"] > 0)
+ok("config", c["api"] == 2 and c["name"] and isinstance(c["downloads"], list) and c["revision"] and c["interval"] > 0)
 ok("account", c["account"]["status"] == "active" and c["account"]["device_limit"] == F["device_limit"] and c["account"]["group"] == F["group"]
    and isinstance(c["account"]["expires_at"], int) and isinstance(c["account"]["traffic"]["used"], int) and isinstance(c["account"]["traffic"]["limit"], int), c["account"])
 t = c["tunnels"][0]
@@ -93,29 +92,72 @@ ok("revision is stable", config()["revision"] == c["revision"])
 # Links
 ok("https or http links", links and all(l.startswith("http") for l in links))
 for n, l in enumerate(links):
-    s, same = subscription(l)
-    ok(f"link {n + 1} gives the same", s == 200 and same == c, same)
-s, e = subscription(BASE + "/sub/" + "0" * 48)
-refused("unknown link", (s, e), 404, "not_found")
+    same = subscription(l)
+    ok(f"link {n + 1} gives the same", same == c, same)
+
+# Nobody else
+key = t["tunnel"]["transport_key"]
+
+
+def leaks(body):
+    try:
+        body += base64.b64decode(body)
+    except ValueError:
+        pass
+    return any(x.encode() in body for x in (key, mine["target"], "transport_key", "relays", "landings", "MPX", "mpx"))
+
+
+for n, l in enumerate(links):
+    for who in ("curl/8.5", "Surge iOS/3000", "clash.meta", "Mozilla/5.0"):
+        plain, odd = raw(l, **{"User-Agent": who}), raw(l + ("&" if "?" in l else "?") + "flag=mpx", **{"User-Agent": who})
+        ok(f"{who} finds no tunnel at link {n + 1}", not leaks(plain[1]) and not leaks(odd[1]), odd)
+        ok("but " + ("its nodes" if F["ordinary"] else "nothing at all"), plain[0] == odd[0] == (200 if F["ordinary"] else 404) and plain[1])
+ok("mpx is a flag like any other", raw(links[0] + "?flag=mpx")[:2] == raw(links[0] + "?flag=abc")[:2])
+signed = subprocess.run([F["ask"], "header", links[0], DEVICE], text=True, capture_output=True, check=True).stdout.strip()
+answer = raw(links[0], Authorization=signed)
+ok("the answer cannot be read on its way", answer[0] == 200 and not leaks(answer[1]) and "mpx" not in json.dumps(answer[2]).lower() and answer[1] != raw(links[0], Authorization=signed)[1], answer)
+ordinary = raw(links[0])[:2]
+ok("a changed signature is no client", raw(links[0], Authorization=signed[:-8] + "AAAAAAAA")[:2] == ordinary)
+ok("nor is one of an hour ago", subscription(links[0], "late") is None)
+ok("nor one for another link", raw(links[0], Authorization=subprocess.run([F["ask"], "header", links[0] + "0", DEVICE], text=True, capture_output=True, check=True).stdout.strip())[:2] == ordinary)
+ok("nor anything else", all(raw(links[0], Authorization=x)[:2] == ordinary for x in ("Bearer x", "Bearer " + "A" * 300, "Basic eDp5")))
+
+# Devices
+limit = F["device_limit"]
+others = [f"{n:02x}" * 32 for n in range(0x21, 0x21 + limit)]
+ok("devices up to the limit", all("tunnels" in subscription(links[0], device=d) for d in others[:limit - 1]))
+e = subscription(links[-1], device=others[-1])
+ok("and no more", e.get("error", {}).get("code") == "devices" and str(limit) in e["error"]["message"] and "tunnels" not in e, e)
+ok("the ones before stay", config()["revision"] == c["revision"])
+subscription(links[0], "release", device=others[0])
+ok("a place that was given back", "tunnels" in subscription(links[0], device=others[-1]))
+admin("forget")
+ok("a removed device changes the key", config()["tunnels"][0]["tunnel"]["transport_key"] != key)
+
 old, links = links, json.loads(admin("reset"))
 ok("new links after a reset", len(links) == len(old) and not set(links) & set(old))
 for n, l in enumerate(old):
-    s, e = subscription(l)
-    ok(f"old link {n + 1} has ended", s == 404 and e["error"]["code"] == "not_found" or s == 403 and e["message"] == "token is error", e)
+    e = subscription(l)
+    ok(f"old link {n + 1} has ended", e is None if F["ordinary"] else e["error"]["code"] == "not_found", e)
+ok("the devices of the old link do not count", all("tunnels" in subscription(links[0], device=d) for d in others[:limit - 1]))
 after = config()
 ok("the key as well", after["tunnels"][0]["tunnel"]["transport_key"] != t["tunnel"]["transport_key"] and after["revision"] != c["revision"])
-limit = F["device_limit"]
 
 # Exit
-refused("unknown exit", call(F["sync"][:-6] + "000000", {"version": "test", "boot": "", "revision": "", "users": []}), 404, "not_found")
-s, x = sync()
+address, secret = F["sync"].split("#")
+for what, at, sent in (("an address without its secret", address, b"x" * 60), ("no body", address, b""), ("a browser", address, None), ("an unknown exit", address[:-6] + "000000", b"x" * 60)):
+    got, same = raw(at, sent), raw(at.replace("/sync/", "/nothing/"), sent)
+    ok(f"{what} finds nothing there", got[0] == 404 and (not F["ordinary"] or same[:2] == (404, got[1].replace(b"sync", b"nothing")) and set(got[2]) == set(same[2])), (got, same))
+ok("the wrong secret neither", sync(address=address + "#" + "0" * 32) is None)
+ok("an old report is refused", sync(late=3600)["error"]["code"] == "time")
+x = sync()
 key = config()["tunnels"][0]["tunnel"]["transport_key"]
 me = [u for u in x["users"] if u["key"] == key]
-ok("exit document", s == 200 and x["api"] == 1 and x["listen"] == int(port) and x["revision"] and {r["tcp"] for r in x["routes"]} == {mine["target"], other["target"]}, x)
+ok("exit document", x["api"] == 2 and x["listen"] == int(port) and x["revision"] and {r["tcp"] for r in x["routes"]} == {mine["target"], other["target"]}, x)
 ok("exit knows the key", len(me) == 1 and me[0]["devices"] == limit and isinstance(me[0]["id"], str))
 ok("exit has the same permissions", x["access"][me[0]["access"]]["routes"] == [t["landings"]["entries"][0]["route"]])
-s, u = sync(x["revision"])
-ok("unchanged", s == 200 and u["unchanged"] is True and u["revision"] == x["revision"] and "users" not in u)
+u = sync(x["revision"])
+ok("unchanged", u["unchanged"] is True and u["revision"] == x["revision"] and "users" not in u)
 if F["counts"]:
     used = lambda: config()["account"]["traffic"]["used"]
     report = lambda boot, up, down: sync(x["revision"], boot, [{"id": me[0]["id"], "devices": 1, "connections": 1, "up": up, "down": down}])
@@ -124,8 +166,8 @@ if F["counts"]:
     ok("traffic is counted once", used() - start == 1650, used() - start)
     report("boot-2", 10, 20)
     ok("an exit that restarted", used() - start == 1680)
-s, _ = sync("", "boot-9", [{"id": "999999", "devices": 1, "connections": 1, "up": 5, "down": 5}, {"id": "x", "devices": 1, "connections": 0, "up": 1, "down": 1}])
-ok("unknown users do no harm", s == 200)
+u = sync("", "boot-9", [{"id": "999999", "devices": 1, "connections": 1, "up": 5, "down": 5}, {"id": "x", "devices": 1, "connections": 0, "up": 1, "down": 1}])
+ok("unknown users do no harm", u["revision"] == x["revision"])
 
 # The real thing
 state = tempfile.mkdtemp()
@@ -192,7 +234,7 @@ try:
     admin("disable")
     c = config()
     ok("disabled account", c["account"]["status"] == "disabled" and c["tunnels"] == [], c)
-    ok("exit does not know it any more", all(u["id"] != me[0]["id"] for u in sync()[1]["users"]))
+    ok("exit does not know it any more", all(u["id"] != me[0]["id"] for u in sync()["users"]))
     time.sleep(11)
     ok("and has ended it", not reach(limit=2))
     admin("enable")
@@ -206,6 +248,6 @@ try:
 finally:
     engine.terminate(); exit_.terminate(); engine.wait(); exit_.wait()
 text = open(state + "/exit.log").read()
-ok("no secret in the log of the exit", "/exit/" not in text and key not in text)
+ok("no secret in the log of the exit", secret not in text and key not in text)
 
 print(f"\n{done} checks passed")

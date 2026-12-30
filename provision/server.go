@@ -16,7 +16,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-const apiVersion = 1
+const apiVersion = 2
 
 //go:embed web
 var webFiles embed.FS
@@ -75,11 +75,7 @@ func (v *server) handle(pattern string, h handler) {
 		out, err := h(r)
 		status := http.StatusOK
 		if err != nil {
-			var p *problem
-			if !errors.As(err, &p) {
-				log.Printf("%s: %v", pattern, err)
-				p = &problem{500, "internal", "服务器出错了，请查看日志"}
-			}
+			p := failure(pattern, err)
 			status, out = p.status, row{"error": row{"code": p.code, "message": p.message}}
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -87,6 +83,16 @@ func (v *server) handle(pattern string, h handler) {
 		w.WriteHeader(status)
 		json.NewEncoder(w).Encode(out)
 	})
+}
+
+// failure is what the caller may know of an error.
+func failure(pattern string, err error) *problem {
+	var p *problem
+	if !errors.As(err, &p) {
+		log.Printf("%s: %v", pattern, err)
+		p = &problem{500, "internal", "服务器出错了，请查看日志"}
+	}
+	return p
 }
 
 func (v *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {

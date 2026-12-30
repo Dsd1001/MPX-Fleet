@@ -19,4 +19,10 @@ class Tunnel extends Model
     {
         return $this->enabled && (empty($this->group_ids) || in_array($group, $this->group_ids, true));
     }
+
+    /** The first 16 digits of the token are the name of the exit, the rest its secret. */
+    public function exitSecret(): string
+    {
+        return substr($this->exit_token, 16);
+    }
 }

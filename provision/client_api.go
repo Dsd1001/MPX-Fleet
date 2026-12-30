@@ -15,28 +15,15 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-const (
-	prefix       = "/api/v1/mpx" // api/README.md
-	portalPrefix = "/api/portal" // the web pages of this program only
-)
+const portalPrefix = "/api/portal" // for the web pages
 
 var accountName = regexp.MustCompile(`^[^\s\x00-\x1f<>"'&/\\]{2,64}$`)
 
 var platforms = []string{"windows", "macos", "android", "linux", "ios", "other"}
 
 func (v *server) clientRoutes() {
-	v.handle("GET "+prefix+"/sub/{token}", func(r *http.Request) (any, error) {
-		a := &account{}
-		err := v.QueryRow(`SELECT `+accountColumns+` FROM users u LEFT JOIN groups g ON g.id=u.group_id WHERE u.link=?`, r.PathValue("token")).Scan(a.fields()...)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, &problem{404, "not_found", "订阅链接无效或已重置"}
-		}
-		if err != nil {
-			return nil, err
-		}
-		return v.config(a)
-	})
-	v.handle("POST "+prefix+"/exit/{token}", v.exitSync)
+	v.sealed("GET /s/{token}", v.subscribe)
+	v.sealed("POST /api/v1/sync/{id}", v.exitSync)
 
 	v.handle("GET "+portalPrefix+"/info", func(*http.Request) (any, error) {
 		items, err := v.downloads()
@@ -54,12 +41,27 @@ func (v *server) clientRoutes() {
 			if err != nil {
 				return nil, err
 			}
-			c["subscription"] = v.subscription(r, a.link)
-			return c, nil
+			// The page shows where the landings are on a device, and nothing that
+			// belongs to the client alone.
+			landings := []row{}
+			for _, t := range c["tunnels"].([]tunnelDocument) {
+				for _, e := range t.Landings.Entries {
+					landings = append(landings, row{"name": e.Name, "tunnel": t.Name, "listen_port": e.ListenPort})
+				}
+			}
+			devices, err := v.devices(a.id)
+			return row{"account": c["account"], "landings": landings, "devices": devices, "subscription": v.subscription(r, a.link)}, err
 		},
 		"POST /reset": func(r *http.Request, a *account) (any, error) {
 			link, err := v.resetLink(a.id)
 			return row{"subscription": v.subscription(r, link)}, err
+		},
+		"POST /device": func(r *http.Request, a *account) (any, error) {
+			var in identified
+			if err := body(r, &in); err != nil {
+				return nil, err
+			}
+			return row{"ok": true}, v.atomically(func(tx *sql.Tx) error { return removeDevice(tx, a.id, in.ID) })
 		},
 		"POST /password": v.changePassword,
 	} {
@@ -207,13 +209,18 @@ func (v *server) changePassword(r *http.Request, a *account) (any, error) {
 }
 
 func (v *server) subscription(r *http.Request, token string) string {
-	return v.publicURL(r) + prefix + "/sub/" + token
+	return v.publicURL(r) + "/s/" + token
 }
 
 func (v *server) resetLink(user int64) (string, error) {
 	link := randomHex(24)
-	_, err := v.Exec("UPDATE users SET link=?, key_rotation=key_rotation+1 WHERE id=?", link, user)
-	return link, err
+	return link, v.atomically(func(tx *sql.Tx) error {
+		if _, err := tx.Exec("DELETE FROM devices WHERE user_id=?", user); err != nil {
+			return err
+		}
+		_, err := tx.Exec("UPDATE users SET link=?, key_rotation=key_rotation+1 WHERE id=?", link, user)
+		return err
+	})
 }
 
 type tunnelDocument struct {

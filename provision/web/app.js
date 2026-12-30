@@ -81,6 +81,11 @@ export const day = t => t ? new Date(t * 1000).toLocaleDateString('zh-CN') : '�
 export const time = t => t ? new Date(t * 1000).toLocaleString('zh-CN', {hour12: false}) : '从未';
 export const platforms = {windows: 'Windows', macos: 'macOS', android: 'Android', linux: 'Linux', ios: 'iOS', other: '其他'};
 
+export function deviceTable(items, remove) {
+  return h('table', {}, h('tr', {}, ['设备', '最近使用', ''].map(t => h('th', {}, t))), items.map(d => h('tr', {}, h('td', {}, `${platforms[d.platform] || d.platform} ${d.version}`, h('small', {}, '编号 ' + d.device)), h('td', {}, time(d.seen_at)),
+    h('td', {class: 'act'}, h('button', {class: 'link bad', type: 'button', onclick: act(async () => { if (await confirmed('移除设备', '这台设备会断开，名额马上空出，其他设备自动更换密钥。它手里还有订阅链接，要彻底停用请再重置链接。', '移除')) await remove(d); })}, '移除')))));
+}
+
 export function signIn(root, title, done, extra) {
   const error = h('p', {class: 'error', role: 'alert'});
   const name = h('input', {autocomplete: 'username', required: true}), password = h('input', {type: 'password', autocomplete: 'current-password', required: true});

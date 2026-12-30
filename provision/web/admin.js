@@ -1,4 +1,4 @@
-import {h, session, call, client, act, toast, copy, dialog, confirmed, bytes, day, time, platforms, signIn} from './app.js';
+import {h, session, call, client, act, toast, copy, dialog, confirmed, bytes, day, time, platforms, deviceTable, signIn} from './app.js';
 
 const root = document.getElementById('root'), GB = 1024 ** 3;
 const RELEASE = 'https://github.com/Dsd1001/mpx-fleet/releases/latest/download/install-exit.sh';
@@ -142,8 +142,10 @@ async function users() {
   const more = async u => {
     const d = await api(`users/${u.id}/detail`);
     const again = async text => { document.querySelector('dialog')?.close(); toast(text); await show(); };
-    dialog(u.name, h('h2', {}, '订阅链接'), h('p', {class: 'soft', style: 'margin-top:0'}, '发给这个用户，粘贴到客户端里就能用。'),
+    dialog(u.name, h('h2', {}, '订阅链接'), h('p', {class: 'soft', style: 'margin-top:0'}, '发给这个用户，粘贴到 MPX Fleet 客户端里就能用。用别的软件打开看不到任何内容。'),
       h('div', {class: 'row'}, h('button', {onclick: () => copy(d.subscription)}, '复制'), h('button', {class: 'bad', onclick: act(async () => { if (await confirmed('重置订阅链接', '旧链接马上失效，密钥也会更换。用户的每台设备都要换成新的链接。', '重置')) { await api('users/reset-link', {id: u.id}); again('已重置'); } })}, '重置')),
+      h('h2', {style: 'margin-top:18px'}, `登记的设备（${d.devices.length}${u.device_limit ? ' / ' + u.device_limit : ''}）`),
+      d.devices.length ? deviceTable(d.devices, async x => { await api('users/device-remove', {id: x.id, user: u.id}); again('已移除'); }) : h('p', {class: 'soft'}, '还没有设备使用这条订阅'),
       h('h2', {style: 'margin-top:18px'}, '流量'), h('p', {}, `上传 ${bytes(u.up)}，下载 ${bytes(u.down)} `, h('button', {class: 'link bad', onclick: act(async () => { if (await confirmed('清零流量', '把已用流量改为 0。', '清零')) { await api('users/reset-traffic', {id: u.id}); again('已清零'); } })}, '清零')),
       d.days.length > 0 && h('table', {}, d.days.map(x => h('tr', {}, h('td', {}, x.day), h('td', {}, '↑ ' + bytes(x.up)), h('td', {}, '↓ ' + bytes(x.down))))));
   };

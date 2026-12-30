@@ -29,6 +29,7 @@ The exit, its install script, the [API](api/README.md) for devices and the clien
 
 - **A key for each user.** Disabling, expiry, a used-up quota or another group take effect at the exit within about ten seconds, for that user only.
 - **Permissions are enforced at the exit.** Users reach only the landings of their group and never see the real addresses.
+- **Encrypted all the way.** Only a registered MPX Fleet client can open its configuration. A browser, a proxy app or a CDN never sees relays, keys or landings; with Xboard they get the ordinary subscription from the same link.
 - **One subscription link.** Clients need no account: paste the link and tunnels and landings are kept in sync. With Xboard it is the subscription link users have already.
 - **Changed in one place.** Exits and clients follow the panel by themselves, and go on with their last configuration while it cannot be reached.
 - **No change to the system's network.** The client only opens ports on `127.0.0.1`.
@@ -48,7 +49,7 @@ Relays need no software of this project: any TCP forwarding to the port of the e
 
 ## Security
 
-- Serve the panel over HTTPS. Exits and clients fetch keys from it.
+- Serve the panel over HTTPS. The configuration is encrypted by itself, but passwords for the panel are not.
 - Tunnels are encrypted with AES-256-GCM; relays cannot read them. Between the exit and a landing the original protocol is used as it is.
 - The *sync address* gives access to the keys of all users and belongs on the exit only. A *subscription link* is as good as a password.
 - MPX is a protocol of its own and has not been audited by a third party.

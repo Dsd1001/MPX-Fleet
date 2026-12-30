@@ -431,7 +431,14 @@ func (v *server) userRoutes() {
 			return nil, err
 		}
 		days, err := list(v, "SELECT day,SUM(up) up,SUM(down) down FROM traffic WHERE user_id=? GROUP BY day ORDER BY day DESC LIMIT 30", id)
-		return row{"subscription": v.subscription(r, link), "days": days}, err
+		if err != nil {
+			return nil, err
+		}
+		devices, err := v.devices(id)
+		return row{"subscription": v.subscription(r, link), "days": days, "devices": devices}, err
+	})
+	change(v, "users/device-remove", func(tx *sql.Tx, in struct{ ID, User int64 }) (string, error) {
+		return "移除用户 " + idText(in.User) + " 的一台设备", removeDevice(tx, in.User, in.ID)
 	})
 	v.admin("POST users/reset-link", func(r *http.Request, a *account) (any, error) {
 		var in identified
@@ -454,11 +461,13 @@ func (v *server) tunnelRoutes() {
 		if err != nil {
 			return nil, err
 		}
-		base := v.publicURL(r) + prefix + "/exit/"
+		base := v.publicURL(r) + "/api/v1/sync/"
 		v.live.mu.Lock()
 		defer v.live.mu.Unlock()
 		for _, i := range items {
-			i["sync"] = base + i["token"].(string)
+			// What follows # is the secret, which is never sent.
+			token := i["token"].(string)
+			i["sync"] = base + token[:exitName] + "#" + token[exitName:]
 			delete(i, "token")
 			e := v.live.exits[i["id"].(int64)]
 			i["online"] = e.online()

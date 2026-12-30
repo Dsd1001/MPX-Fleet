@@ -3,7 +3,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d); trap 'kill $server 2>/dev/null || true; rm -rf "$work"' EXIT
-(cd engine && go build -o "$work/" ./cmd/mpx-exit ./cmd/mpx-client ./cmd/mpx-fleet)
+(cd engine && go build -o "$work/" ./cmd/mpx-exit ./cmd/mpx-client ./cmd/mpx-ask)
+read -r seed public < <("$work/mpx-ask" key) # a client key only for this test
+(cd engine && flags=$(MPX_CLIENT_KEY=$seed "$work/mpx-ask" halves) && go build -ldflags "$flags" -o "$work/" ./cmd/mpx-fleet ./cmd/mpx-ask)
+export MPX_CLIENT_PUBLIC_KEY=$public
 (cd provision && go build -o "$work/mpx-provision" .)
 "$work/mpx-provision" admin --data "$work/data" root > "$work/admin"
 port=$((20000 + RANDOM % 9000))
@@ -33,7 +36,9 @@ if action == "setup":
     A("users/save", {**alice, "password": "correct horse"})
     json.dump({"url": base, "subscriptions": [A(f"users/{find()}/detail")["subscription"]], "group": "默认组", "device_limit": 3, "sync": A("tunnels")[0]["sync"], "relay": f"127.0.0.1:{p + 1}",
         "landings": {"mine": {"name": "mine", "port": p + 2, "target": f"127.0.0.1:{p + 4}"}, "other": {"name": "other", "port": p + 3, "target": f"127.0.0.1:{p + 5}"}},
-        "admin": f"python3 {work}/admin.py {work} {base}", "counts": True, "exit": work + "/mpx-exit", "client": work + "/mpx-client", "fleet": work + "/mpx-fleet"}, open(work + "/fixture.json", "w"))
+        "admin": f"python3 {work}/admin.py {work} {base}", "counts": True, "exit": work + "/mpx-exit", "client": work + "/mpx-client", "fleet": work + "/mpx-fleet", "ask": work + "/mpx-ask", "ordinary": False}, open(work + "/fixture.json", "w"))
+elif action == "forget":
+    u = find(); A("users/device-remove", {"user": u, "id": A(f"users/{u}/detail")["devices"][-1]["id"]})
 elif action == "reset":
     print(json.dumps([A("users/reset-link", {"id": find()})["subscription"]]))
 else:

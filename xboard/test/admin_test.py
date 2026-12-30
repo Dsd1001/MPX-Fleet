@@ -1,8 +1,8 @@
 """Exercises the admin pages of the plugin on a fresh test panel.
-Usage: admin_test.py <panel address> <xboard directory>"""
-import json, sqlite3, subprocess, sys, urllib.error, urllib.request
+Usage: admin_test.py <panel address> <xboard directory> <mpx-ask>"""
+import json, sqlite3, time, subprocess, sys, urllib.error, urllib.request
 
-base, root = sys.argv[1], sys.argv[2]
+base, root, program = sys.argv[1:4]
 
 def http(method, url, body=None, auth=None):
     h = {'Accept': 'application/json', 'Content-Type': 'application/json'}
@@ -27,6 +27,11 @@ def app(auth):
     assert s == 200, j
     return j['data']
 
+def ask(*args, text=None):
+    r = subprocess.run([program, *args], input=text, text=True, capture_output=True)
+    return json.loads(r.stdout) if r.returncode == 0 else r.stderr
+def device(auth, n=1): return ask('sub', app(auth)['subscribe_url'], f'{n:02x}' * 32)
+
 admin, one, two = login('admin@example.com'), login('one@example.com'), login('two@example.com')
 A = base + '/api/v2/testadmin/mpx'
 def rows(page, q=''):
@@ -38,15 +43,16 @@ def drop(page, id):
     s, j = http('POST', f'{A}/{page}/drop', {'id': id}, admin); assert s == 200, j
 state = lambda page, name: {r['name']: r for r in rows(page)}[name]['state']
 def exit(revision='', boot='', users=()):
-    s, j = http('POST', {r['name']: r for r in rows('tunnel')}['T1']['token'], {'version': '1.0.0', 'boot': boot, 'revision': revision, 'users': list(users)}); assert s == 200, j
+    j = ask('sync', {r['name']: r for r in rows('tunnel')}['T1']['token'], text=json.dumps({'time': int(time.time()), 'version': '1.0.0', 'boot': boot, 'revision': revision, 'users': list(users)}))
+    assert 'revision' in j, j
     return j
-names = lambda auth: [[e['name'] for e in t['landings']['entries']] for t in app(auth)['mpx']['tunnels']]
+names = lambda auth: [[e['name'] for e in t['landings']['entries']] for t in device(auth)['tunnels']]
 
-for page in ('tunnel', 'relay', 'landing', 'user', 'online'):
+for page in ('tunnel', 'relay', 'landing', 'user', 'device', 'online'):
     for auth in (None, one):
         s, j = http('GET', f'{A}/{page}/fetch', auth=auth); assert s in (401, 403), (page, s, j)
 ok('the admin pages are closed to others')
-assert app(one)['mpx']['tunnels'] == [] and app(one)['subscribe_url']
+assert 'mpx' not in app(one) and device(one)['tunnels'] == [] and app(one)['subscribe_url']
 ok('without tunnels an account works as before')
 
 saved('relay', name='early', enabled=True, host='192.0.2.1', port=24001)
@@ -87,22 +93,32 @@ for page in ('tunnel', 'landing', 'relay'):
     x = rows(page)[0]; saved(page, **x); assert x in rows(page), page
 ok('a form with mistakes is kept, says what is wrong, and changes nothing in use')
 
-d = app(two)['mpx']; key = d['tunnels'][0]['tunnel']['transport_key']
+d = device(two); key = d['tunnels'][0]['tunnel']['transport_key']
 assert d['tunnels'][1]['tunnel']['relays'] == [{'host': '192.0.2.2', 'port': 24002, 'download_mbps': 200.5}] and key != d['tunnels'][1]['tunnel']['transport_key']
 x = exit('', 'boot', [{'id': '3', 'devices': 2, 'connections': 7, 'up': 1, 'down': 1}])
 o = rows('online'); assert [(r['email'], r['devices'], r['tunnel']) for r in o] == [('two@example.com', 2, 'T1')], o
 assert {r['name']: r for r in rows('tunnel')}['T1']['exit'] == '正常 1.0.0'
-u = rows('user', '&search=two%40')[0]; assert u['online'] == '2 / 3' and u['state'] == '可用' and http('GET', u['api_key'])[1]['tunnels'] == d['tunnels'], u
+u = rows('user', '&search=two%40')[0]; assert u['online'] == 2 and u['registered'] == '1 / 3' and u['state'] == '可用' and 'api_key' not in u, u
 assert [u['key'] for u in x['users'] if u['id'] == '3'] == [key]
 s, j = http('POST', A + '/user/save', {'id': 3, 'devices': 0, 'reset': True}, admin); assert s == 200, j
-assert http('GET', u['api_key'])[0] == 404 and app(two)['mpx']['tunnels'][0]['tunnel']['transport_key'] != key and key not in json.dumps(exit())
-ok('the admin sees who is connected, and can reset a link')
+assert '0 / 3' == rows('user', '&search=two%40')[0]['registered'] and device(two)['tunnels'][0]['tunnel']['transport_key'] != key and key not in json.dumps(exit())
+ok('the admin sees who is connected, and can reset a user')
 
-key = app(two)['mpx']['tunnels'][0]['tunnel']['transport_key']
+key = device(two)['tunnels'][0]['tunnel']['transport_key']; device(two, 2), device(two, 3)
+assert device(two, 4)['error']['code'] == 'devices' and rows('user', '&search=two%40')[0]['registered'] == '3 / 3'
+r = rows('device', '&search=two%40'); assert len(r) == 3 and r[0]['platform'] == 'Linux test' and r[0]['email'] == 'two@example.com', r
+drop('device', [x for x in r if x['id'] == max(y['id'] for y in r)][0]['id'])
+assert 'tunnels' in device(two, 4) and device(two, 3)['error']['code'] == 'devices' and device(two)['tunnels'][0]['tunnel']['transport_key'] != key
+php("Illuminate\\Support\\Facades\\DB::table('mpx_devices')->where('user_id', 3)->update(['seen_at' => time() - 31 * 86400]);")
+assert rows('device', '&search=two%40') == [] and 'tunnels' in device(two, 5) and len(rows('device', '&search=two%40')) == 1
+saved('user', id=3, devices=1, reset=False); assert device(two, 6)['error']['code'] == 'devices'; saved('user', id=3, devices=0, reset=True)
+ok('devices are counted, removed and forgotten')
+
+key = device(two)['tunnels'][0]['tunnel']['transport_key']
+own = app(two)['subscribe_url']
 def changed(sql, status, back):
     php(f"App\\Models\\User::where('id', 3)->update({sql});")
-    s = app(two)['mpx']['account']['status'] if status != 'disabled' else http('GET', rows('user', '&search=two%40')[0]['api_key'])[1]['account']['status']
-    assert http('GET', app(login('two@example.com'))['subscribe_url'] + '?flag=mpx')[1]['account']['status'] == status if status != 'disabled' else True
+    s = ask('sub', own, '01' * 32)['account']['status']
     assert s == status and '3' not in {u['id'] for u in exit()['users']}, (s, status)
     php(f"App\\Models\\User::where('id', 3)->update({back});")
 changed("['expired_at' => 5]", 'expired', "['expired_at' => time() + 86400]")
@@ -110,7 +126,7 @@ changed("['u' => 100 << 30]", 'traffic', "['u' => 0]")
 changed("['banned' => 1]", 'disabled', "['banned' => 0]")
 two = login('two@example.com')
 s, j = http('GET', base + '/api/v1/user/resetSecurity', auth=two); assert s == 200, j
-assert app(two)['mpx']['tunnels'][0]['tunnel']['transport_key'] != key
+assert device(two)['tunnels'][0]['tunnel']['transport_key'] != key
 ok('expiry, traffic, bans and a reset subscription take effect at once')
 
 s, j = http('POST', A + '/tunnel/drop', {'id': t1}, admin); assert s == 422 and '还有落地' in j['message'], j
@@ -119,19 +135,21 @@ assert '不在了' in state('landing', 'B') and names(two) == [['C']]
 ok('removing leaves no landing open to more than before')
 
 log = '\n'.join(str(r) for r in sqlite3.connect(root + '/test.sqlite').execute('select * from v2_admin_audit_log')); assert '/mpx/tunnel/save' in log
-link = rows('user', '&search=two%40')[0]['api_key']
-for x in (t['T1']['token'].rsplit('/', 1)[1], link.rsplit('/', 1)[1], key): assert x not in log
+for x in (t['T1']['token'].rsplit('#', 1)[1], key): assert x not in log
 ok('the audit log holds no addresses or keys')
 
 php("Illuminate\\Support\\Facades\\DB::statement('alter table mpx_tunnels rename to broken');")
-d = app(two); assert d['subscribe_url'] and 'mpx' not in d; login('two@example.com')
+d = app(two); assert d['subscribe_url'] and device(two)['error']['code'] == 'internal'; login('two@example.com')
 php("Illuminate\\Support\\Facades\\DB::statement('alter table broken rename to mpx_tunnels');")
 ok('with the plugin broken, accounts still work')
-before = app(two)['mpx']
-own = app(two)['subscribe_url']; s, j = http('GET', own + '?flag=mpx'); assert s == 200 and j == app(two)['mpx'], j
-with urllib.request.urlopen(own) as r: assert r.status == 200 and not r.read().startswith(b'{"api"')  # other clients get their nodes as before
+own = app(two)['subscribe_url']; before = device(two)
+def nodes(agent):
+    with urllib.request.urlopen(urllib.request.Request(own, headers={'User-Agent': agent})) as r: return r.read()
+agents = 'Surge iOS/3000', 'clash.meta', 'Mozilla/5.0'
+on = [nodes(a) for a in agents]
 php("$m = app(App\\Services\\Plugin\\PluginManager::class); $m->disable('mpx_fleet');")
-assert 'mpx' not in app(two) and http('GET', link)[0] == 404
-php("$m = app(App\\Services\\Plugin\\PluginManager::class); $m->uninstall('mpx_fleet'); $m->install('mpx_fleet'); $m->enable('mpx_fleet');")
-assert app(two)['mpx'] == before
-ok('off and on again, and installed again, keys and links stay')
+assert [nodes(a) for a in agents] == on and 'plain HTTP 200' in device(two)
+ok('other apps get the very same with and without the plugin')
+php("$m = app(App\\Services\\Plugin\\PluginManager::class); $c = App\\Models\\Plugin::where('code', 'mpx_fleet')->value('config'); $m->uninstall('mpx_fleet'); $m->install('mpx_fleet'); $m->enable('mpx_fleet'); App\\Models\\Plugin::where('code', 'mpx_fleet')->first()->update(['config' => $c]);")
+assert device(two) == before
+ok('off and on again, and installed again, keys and devices stay')

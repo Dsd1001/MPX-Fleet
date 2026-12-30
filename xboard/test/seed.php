@@ -26,4 +26,7 @@ $node('Public', getenv('PUBLIC_PORT') ?: 8388, [$basic, $vip], getenv('PUBLIC_HO
 $m = app(PluginManager::class);
 $m->install('mpx_fleet');
 $m->enable('mpx_fleet');
+if ($key = getenv('MPX_CLIENT_PUBLIC_KEY')) { // the clients of a test have a key of their own
+    App\Models\Plugin::where('code', 'mpx_fleet')->first()->update(['config' => json_encode(['client_key' => $key])]);
+}
 echo "panel ready\n";
