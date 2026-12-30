@@ -52,10 +52,11 @@ Relays need no software of this project: any TCP forwarding to the port of the e
 - Serve the panel over HTTPS. The configuration is encrypted by itself, but passwords for the panel are not.
 - Tunnels are encrypted with AES-256-GCM; relays cannot read them. Between the exit and a landing the original protocol is used as it is.
 - The *sync address* gives access to the keys of all users and belongs on the exit only. A *subscription link* is as good as a password.
+- Only signed clients on a registered device can read a configuration. The signing key is inside the official packages, so someone who takes one apart *and* has a subscription link could still read what that user may use. Every device shows up in the panel and can be removed there.
 - MPX is a protocol of its own and has not been audited by a third party.
 
 ## Development
 
 [Building and testing](docs/BUILD.zh-CN.md) · [Using the core in another client](docs/INTEGRATION.zh-CN.md) · [Changelog](CHANGELOG.md)
 
-[BSD 3-Clause License](LICENSE)
+[BSD 3-Clause License](LICENSE) · [Third-party software](THIRD_PARTY_NOTICES.txt) · [Reporting a vulnerability](SECURITY.md)

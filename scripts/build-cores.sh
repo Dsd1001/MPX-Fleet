@@ -8,7 +8,7 @@ pack() { # name, then os arch folder ...
     local name=mpx-fleet-core-$version-$1 dir; shift
     dir=$work/$name; mkdir -p "$dir"
     while (($#)); do ./scripts/build-core.sh "$1" "$2" "$dir/$3"; shift 3; done
-    cp docs/INTEGRATION.zh-CN.md LICENSE "$dir/"
+    cp docs/INTEGRATION.zh-CN.md LICENSE THIRD_PARTY_NOTICES.txt "$dir/"
     rm -f "$PWD/dist/$name".*
     case $name in *linux) COPYFILE_DISABLE=1 tar -C "$work" -czf "dist/$name.tar.gz" "$name" ;; *) (cd "$work" && zip -qrX "$OLDPWD/dist/$name.zip" "$name") ;; esac
 }
