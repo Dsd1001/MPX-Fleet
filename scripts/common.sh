@@ -17,6 +17,8 @@ ask() { # 提示 默认值
 }
 agree() { [[ -n $YES || $(ask "$1 输入 yes 继续" no) == yes ]]; }
 
+# 短时间内多次重启会被 systemd 拒绝，所以先清掉计数。
+restart_service() { systemctl reset-failed "$SERVICE" 2>/dev/null || true; systemctl restart "$SERVICE"; }
 installed() { [[ -f $UNIT && -x $BIN ]]; }
 
 check_system() {
@@ -102,12 +104,12 @@ apply_update() {
     before_update
     install -m 755 "$WORK/program" "$BIN.new" && mv -f "$BIN.new" "$BIN"
     write_unit
-    if systemctl restart "$SERVICE" && sleep 2 && systemctl is-active --quiet "$SERVICE"; then
+    if restart_service && sleep 2 && systemctl is-active --quiet "$SERVICE"; then
         rm -f "$BIN.previous"
         good "已更新到 $VERSION，配置不变。"
     else
         mv -f "$BIN.previous" "$BIN"
-        systemctl restart "$SERVICE" || true
+        restart_service || true
         die "新版本没有正常启动，已换回原来的版本。"
     fi
 }

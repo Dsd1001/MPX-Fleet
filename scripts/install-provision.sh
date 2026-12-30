@@ -183,10 +183,10 @@ change_access() {
     agree "确定修改？" || { say "已取消。"; return; }
     cp -p "$SETTINGS" "$SETTINGS.previous"
     write_settings
-    if ! systemctl restart "$SERVICE" || ! wait_running; then
+    if ! restart_service || ! wait_running; then
         journalctl -u "$SERVICE" -n 10 -o cat --no-pager 2>/dev/null || true
         mv -f "$SETTINGS.previous" "$SETTINGS"
-        systemctl restart "$SERVICE" || true
+        restart_service || true
         die "没有正常启动，已换回原来的访问方式。"
     fi
     rm -f "$SETTINGS.previous"
@@ -288,7 +288,7 @@ menu() {
             1) (do_install) || true ;;
             2) (do_info) || true ;;
             3) (change_access) || true ;;
-            4) systemctl restart "$SERVICE" && good "已重启。" || true ;;
+            4) restart_service && good "已重启。" || true ;;
             5) journalctl -u "$SERVICE" -n 40 --no-pager || true ;;
             6) (reset_password) || true ;;
             7) (do_backup) || true ;;

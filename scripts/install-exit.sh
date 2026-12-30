@@ -144,7 +144,7 @@ change_sync() {
     installed || die "还没有安装。"
     get_sync "$BIN"
     install -m 600 "$WORK/config.json" "$CONFIG"
-    systemctl restart "$SERVICE"
+    restart_service
     wait_running || die "没有正常启动，请查看日志。"
     open_firewall "$PORT"
     good "已换成新的同步地址。"
@@ -188,7 +188,7 @@ menu() {
         case $choice in
             1) (do_install) || true ;;
             2) (do_info) || true ;;
-            3) systemctl restart "$SERVICE" && good "已重启。" || true ;;
+            3) restart_service && good "已重启。" || true ;;
             4) journalctl -u "$SERVICE" -n 40 --no-pager || true ;;
             5) (change_sync) || true ;;
             6) (do_update) || true; exec bash "$SELF" ;;
