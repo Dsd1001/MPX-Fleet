@@ -31,7 +31,7 @@ export async function call(path, data, method) {
   if (out.error?.code === 'unauthorized') { session.token = null; session.ended(); }
   throw new Error(out.error?.message || '出错了');
 }
-export const client = (path, data) => call('/api/v1/mpx/' + path, data);
+export const client = (path, data) => call('/api/portal/' + path, data);
 
 export function toast(text) {
   document.querySelector('.toast')?.remove();
@@ -80,15 +80,6 @@ export function bytes(n) {
 export const day = t => t ? new Date(t * 1000).toLocaleDateString('zh-CN') : '永久';
 export const time = t => t ? new Date(t * 1000).toLocaleString('zh-CN', {hour12: false}) : '从未';
 export const platforms = {windows: 'Windows', macos: 'macOS', android: 'Android', linux: 'Linux', ios: 'iOS', other: '其他'};
-
-export function devices(items, remove) {
-  if (!items.length) return h('div', {class: 'empty'}, '还没有登录过的设备');
-  return h('div', {class: 'scroll'}, h('table', {}, h('tr', {}, ['设备', '系统', '版本', '最近使用', ''].map(t => h('th', {}, t))),
-    items.map(d => h('tr', {}, h('td', {}, d.name), h('td', {}, platforms[d.platform] || d.platform), h('td', {}, d.version || '—'), h('td', {}, time(d.last_seen)),
-      h('td', {class: 'act'}, h('button', {class: 'link bad', onclick: act(async () => {
-        if (await confirmed('移除设备', `移除「${d.name}」后它会马上断开，要重新登录才能使用。`, '移除')) await remove(d);
-      })}, '移除'))))));
-}
 
 export function signIn(root, title, done, extra) {
   const error = h('p', {class: 'error', role: 'alert'});

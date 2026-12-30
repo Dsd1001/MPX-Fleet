@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,65 +15,56 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-const prefix = "/api/v1/mpx"
-
-var (
-	deviceID    = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
-	accountName = regexp.MustCompile(`^[^\s\x00-\x1f<>"'&/\\]{2,64}$`)
-	platforms   = []string{"windows", "macos", "android", "linux", "ios", "other"}
+const (
+	prefix       = "/api/v1/mpx" // api/README.md
+	portalPrefix = "/api/portal" // the web pages of this program only
 )
 
+var accountName = regexp.MustCompile(`^[^\s\x00-\x1f<>"'&/\\]{2,64}$`)
+
+var platforms = []string{"windows", "macos", "android", "linux", "ios", "other"}
+
 func (v *server) clientRoutes() {
-	v.handle("GET "+prefix+"/info", func(*http.Request) (any, error) {
-		return row{"api": apiVersion, "name": v.setting("name", "MPX Provision"), "edition": "provision",
-			"features": []string{"login", "link", "devices", "password", "register", "downloads"}}, nil
-	})
-	v.handle("POST "+prefix+"/login", v.login)
-	v.handle("POST "+prefix+"/register", v.register)
-	v.handle("GET "+prefix+"/downloads", func(*http.Request) (any, error) {
-		items, err := list(v, "SELECT platform,version,url,sha256,notes FROM downloads ORDER BY platform")
-		return row{"items": items}, err
-	})
-	v.handle("GET "+prefix+"/link/{token}", func(r *http.Request) (any, error) {
+	v.handle("GET "+prefix+"/sub/{token}", func(r *http.Request) (any, error) {
 		a := &account{}
 		err := v.QueryRow(`SELECT `+accountColumns+` FROM users u LEFT JOIN groups g ON g.id=u.group_id WHERE u.link=?`, r.PathValue("token")).Scan(a.fields()...)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, &problem{404, "not_found", "链接无效或已重置"}
+			return nil, &problem{404, "not_found", "订阅链接无效或已重置"}
 		}
 		if err != nil {
 			return nil, err
 		}
 		return v.config(a)
 	})
+	v.handle("POST "+prefix+"/exit/{token}", v.exitSync)
+
+	v.handle("GET "+portalPrefix+"/info", func(*http.Request) (any, error) {
+		items, err := v.downloads()
+		return row{"name": v.name(), "downloads": items}, err
+	})
+	v.handle("POST "+portalPrefix+"/login", v.login)
+	v.handle("POST "+portalPrefix+"/register", v.register)
 	for pattern, h := range map[string]func(*http.Request, *account) (any, error){
 		"POST /logout": func(_ *http.Request, a *account) (any, error) {
 			_, err := v.Exec("DELETE FROM sessions WHERE id=?", a.session)
 			return row{"ok": true}, err
 		},
-		"GET /config": func(_ *http.Request, a *account) (any, error) { return v.config(a) },
-		"GET /link":   func(r *http.Request, a *account) (any, error) { return v.link(r, a.link), nil },
-		"POST /link/reset": func(r *http.Request, a *account) (any, error) {
-			link, err := v.resetLink(a.id)
-			return v.link(r, link), err
-		},
-		"GET /devices": func(_ *http.Request, a *account) (any, error) {
-			items, err := list(v, "SELECT device id,name,platform,version,last_seen FROM sessions WHERE user_id=? AND device<>'' ORDER BY last_seen DESC", a.id)
-			for _, i := range items {
-				i["current"] = i["id"] == a.device
-			}
-			return row{"limit": a.devices, "devices": items}, err
-		},
-		"POST /devices/remove": func(r *http.Request, a *account) (any, error) {
-			var in struct{ ID string }
-			if err := body(r, &in); err != nil {
+		"GET /me": func(r *http.Request, a *account) (any, error) {
+			c, err := v.config(a)
+			if err != nil {
 				return nil, err
 			}
-			return row{"ok": true}, v.removeDevice(a.id, in.ID)
+			c["subscription"] = v.subscription(r, a.link)
+			return c, nil
+		},
+		"POST /reset": func(r *http.Request, a *account) (any, error) {
+			link, err := v.resetLink(a.id)
+			return row{"subscription": v.subscription(r, link)}, err
 		},
 		"POST /password": v.changePassword,
 	} {
 		method, path, _ := strings.Cut(pattern, " ")
-		v.handle(method+" "+prefix+path, func(r *http.Request) (any, error) {
+		v.handle(method+" "+portalPrefix+path, func(r *http.Request) (any, error) {
 			a, err := v.signedIn(r)
 			if err != nil {
 				return nil, err
@@ -82,10 +72,13 @@ func (v *server) clientRoutes() {
 			return h(r, a)
 		})
 	}
-	v.handle("POST "+prefix+"/exit/{token}", v.exitSync)
 }
 
-type device struct{ ID, Name, Platform, Version string }
+func (v *server) name() string { return v.setting("name", "MPX Provision") }
+
+func (v *server) downloads() ([]row, error) {
+	return list(v, "SELECT platform,version,url,sha256,notes FROM downloads ORDER BY platform")
+}
 
 func shorten(s string, limit int) string {
 	if s = strings.TrimSpace(s); utf8.RuneCountInString(s) > limit {
@@ -95,24 +88,18 @@ func shorten(s string, limit int) string {
 }
 
 func (v *server) login(r *http.Request) (any, error) {
-	var in struct {
-		Account, Password string
-		Device            *device
-	}
+	var in struct{ Account, Password string }
 	if err := body(r, &in); err != nil {
 		return nil, err
-	}
-	if in.Device != nil && !deviceID.MatchString(in.Device.ID) {
-		return nil, invalid("设备标识无效")
 	}
 	keys := []string{"name:" + strings.ToLower(in.Account), "address:" + v.address(r)}
 	if !v.tries.allowed(keys...) {
 		return nil, &problem{429, "rate_limited", "尝试次数太多，请十分钟后再试"}
 	}
-	var id, limit int64
+	var id int64
 	var disabled, admin bool
 	hash := string(nobody)
-	err := v.QueryRow("SELECT id,password,disabled,admin,device_limit FROM users WHERE name=?", in.Account).Scan(&id, &hash, &disabled, &admin, &limit)
+	err := v.QueryRow("SELECT id,password,disabled,admin FROM users WHERE name=?", in.Account).Scan(&id, &hash, &disabled, &admin)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
@@ -125,39 +112,17 @@ func (v *server) login(r *http.Request) (any, error) {
 	}
 	token, now := randomHex(32), time.Now().Unix()
 	err = v.atomically(func(tx *sql.Tx) error {
-		if in.Device == nil {
-			if _, err := tx.Exec("DELETE FROM sessions WHERE device='' AND last_seen<?", now-webSession); err != nil {
-				return err
-			}
-			_, err := tx.Exec("INSERT INTO sessions(token,user_id,created_at,last_seen) VALUES(?,?,?,?)", hashToken(token), id, now, now)
+		if _, err := tx.Exec("DELETE FROM sessions WHERE last_seen<?", now-webSession); err != nil {
 			return err
 		}
-		d := in.Device
-		if !slices.Contains(platforms, d.Platform) {
-			d.Platform = "other"
-		}
-		if d.Name = shorten(d.Name, 64); d.Name == "" {
-			d.Name = d.Platform
-		}
-		var others int64
-		if err := tx.QueryRow("SELECT COUNT(*) FROM sessions WHERE user_id=? AND device<>'' AND device<>?", id, d.ID).Scan(&others); err != nil {
-			return err
-		}
-		if limit > 0 && others >= limit {
-			return &problem{409, "device_limit", "登录的设备已满，请先在网页或其他设备上移除一台"}
-		}
-		if _, err := tx.Exec("DELETE FROM sessions WHERE user_id=? AND device=?", id, d.ID); err != nil {
-			return err
-		}
-		_, err := tx.Exec("INSERT INTO sessions(token,user_id,device,name,platform,version,created_at,last_seen) VALUES(?,?,?,?,?,?,?,?)",
-			hashToken(token), id, d.ID, d.Name, d.Platform, shorten(d.Version, 32), now, now)
+		_, err := tx.Exec("INSERT INTO sessions(token,user_id,last_seen) VALUES(?,?,?)", hashToken(token), id, now)
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	// admin only tells the web pages which one to open.
-	return row{"token": token, "admin": admin && in.Device == nil}, nil
+	return row{"token": token, "admin": admin}, nil
 }
 
 func (v *server) register(r *http.Request) (any, error) {
@@ -231,40 +196,24 @@ func (v *server) changePassword(r *http.Request, a *account) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Whoever knew the old password is out of the web pages; devices stay.
+	// Whoever knew the old password is out of the web pages. The subscription stays.
 	return row{"ok": true}, v.atomically(func(tx *sql.Tx) error {
 		if _, err := tx.Exec("UPDATE users SET password=? WHERE id=?", next, a.id); err != nil {
 			return err
 		}
-		_, err := tx.Exec("DELETE FROM sessions WHERE user_id=? AND device='' AND id<>?", a.id, a.session)
+		_, err := tx.Exec("DELETE FROM sessions WHERE user_id=? AND id<>?", a.id, a.session)
 		return err
 	})
 }
 
-func (v *server) link(r *http.Request, token string) row {
-	return row{"url": v.publicURL(r) + prefix + "/link/" + token}
+func (v *server) subscription(r *http.Request, token string) string {
+	return v.publicURL(r) + prefix + "/sub/" + token
 }
 
 func (v *server) resetLink(user int64) (string, error) {
 	link := randomHex(24)
 	_, err := v.Exec("UPDATE users SET link=?, key_rotation=key_rotation+1 WHERE id=?", link, user)
 	return link, err
-}
-
-// removeDevice signs a device out. The key changes as well, since the device
-// still has it; the others fetch the new one by themselves.
-func (v *server) removeDevice(user int64, id string) error {
-	return v.atomically(func(tx *sql.Tx) error {
-		done, err := tx.Exec("DELETE FROM sessions WHERE user_id=? AND device=? AND device<>''", user, id)
-		if err != nil {
-			return err
-		}
-		if n, _ := done.RowsAffected(); n == 0 {
-			return errNotFound
-		}
-		_, err = tx.Exec("UPDATE users SET key_rotation=key_rotation+1 WHERE id=?", user)
-		return err
-	})
 }
 
 type tunnelDocument struct {
@@ -295,7 +244,7 @@ type entryDocument struct {
 	ListenPort int    `json:"listen_port"`
 }
 
-func (v *server) config(a *account) (any, error) {
+func (v *server) config(a *account) (row, error) {
 	status := a.status(time.Now())
 	tunnels := []tunnelDocument{}
 	if status == "active" {
@@ -311,8 +260,12 @@ func (v *server) config(a *account) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	downloads, err := v.downloads()
+	if err != nil {
+		return nil, err
+	}
 	sum := sha256.Sum256(data)
-	return row{"api": apiVersion, "revision": hex.EncodeToString(sum[:8]), "interval": 60, "tunnels": tunnels,
+	return row{"api": apiVersion, "name": v.name(), "downloads": downloads, "revision": hex.EncodeToString(sum[:8]), "interval": 60, "tunnels": tunnels,
 		"account": row{"name": a.name, "group": a.groupName, "status": status, "expires_at": a.expires, "device_limit": a.devices,
 			"traffic": row{"used": a.up + a.down, "limit": a.traffic}}}, nil
 }

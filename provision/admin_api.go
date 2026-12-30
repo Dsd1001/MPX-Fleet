@@ -25,7 +25,7 @@ func (v *server) admin(pattern string, h adminHandler) {
 		if err != nil {
 			return nil, err
 		}
-		if !a.admin || a.disabled || a.device != "" {
+		if !a.admin || a.disabled {
 			return nil, &problem{403, "forbidden", "需要用管理员账号登录网页"}
 		}
 		return h(r, a)
@@ -308,8 +308,8 @@ func (v *server) userRoutes() {
 		if err := v.QueryRow("SELECT COUNT(*) FROM users u WHERE "+where, args...).Scan(&total); err != nil {
 			return nil, err
 		}
-		items, err := list(v, `SELECT u.id,u.name,u.group_id,g.name group_name,u.admin,u.disabled,u.expires_at,u.traffic_limit,u.device_limit,u.up,u.down,u.note,u.created_at,
-			(SELECT COUNT(*) FROM sessions WHERE user_id=u.id AND device<>'') devices FROM users u LEFT JOIN groups g ON g.id=u.group_id WHERE `+where+
+		items, err := list(v, `SELECT u.id,u.name,u.group_id,g.name group_name,u.admin,u.disabled,u.expires_at,u.traffic_limit,u.device_limit,u.up,u.down,u.note,u.created_at
+			FROM users u LEFT JOIN groups g ON g.id=u.group_id WHERE `+where+
 			" ORDER BY u.id DESC LIMIT 50 OFFSET ?", append(args, max(0, page)*50)...)
 		if err != nil {
 			return nil, err
@@ -359,7 +359,7 @@ func (v *server) userRoutes() {
 		}
 		if hash != "" {
 			if _, err = tx.Exec("UPDATE users SET password=? WHERE id=?", hash, in.ID); err == nil {
-				_, err = tx.Exec("DELETE FROM sessions WHERE user_id=? AND device=''", in.ID)
+				_, err = tx.Exec("DELETE FROM sessions WHERE user_id=?", in.ID)
 			}
 		}
 		return "修改用户 " + in.Name, err
@@ -430,25 +430,8 @@ func (v *server) userRoutes() {
 		} else if err != nil {
 			return nil, err
 		}
-		devices, err := list(v, "SELECT device id,name,platform,version,last_seen FROM sessions WHERE user_id=? AND device<>'' ORDER BY last_seen DESC", id)
-		if err != nil {
-			return nil, err
-		}
 		days, err := list(v, "SELECT day,SUM(up) up,SUM(down) down FROM traffic WHERE user_id=? GROUP BY day ORDER BY day DESC LIMIT 30", id)
-		return row{"link": v.link(r, link)["url"], "devices": devices, "days": days}, err
-	})
-	v.admin("POST users/remove-device", func(r *http.Request, a *account) (any, error) {
-		var in struct {
-			ID     int64
-			Device string
-		}
-		if err := body(r, &in); err != nil {
-			return nil, err
-		}
-		if err := v.removeDevice(in.ID, in.Device); err != nil {
-			return nil, err
-		}
-		return row{"ok": true}, v.atomically(func(tx *sql.Tx) error { return writeLog(tx, a.name, "移除用户 "+idText(in.ID)+" 的一台设备") })
+		return row{"subscription": v.subscription(r, link), "days": days}, err
 	})
 	v.admin("POST users/reset-link", func(r *http.Request, a *account) (any, error) {
 		var in identified
@@ -459,8 +442,8 @@ func (v *server) userRoutes() {
 		if err != nil {
 			return nil, err
 		}
-		return v.link(r, link), v.atomically(func(tx *sql.Tx) error {
-			return writeLog(tx, a.name, "重置用户 "+idText(in.ID)+" 的个人链接和密钥")
+		return row{"subscription": v.subscription(r, link)}, v.atomically(func(tx *sql.Tx) error {
+			return writeLog(tx, a.name, "重置用户 "+idText(in.ID)+" 的订阅链接和密钥")
 		})
 	})
 }

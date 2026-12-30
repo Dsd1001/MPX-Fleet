@@ -1,27 +1,19 @@
 package fleet
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 )
 
-// state is what survives a restart. It holds the token or link and the keys.
+// state is what survives a restart. It holds the subscription and the keys.
 type state struct {
-	Device  string         `json:"device"`
-	Panel   string         `json:"panel,omitempty"`
-	Info    Info           `json:"info"`
-	Token   string         `json:"token,omitempty"`
 	Link    string         `json:"link,omitempty"`
 	Connect bool           `json:"connect,omitempty"`
 	Ports   map[string]int `json:"ports,omitempty"` // "tunnel/route": the port chosen on this device
 	Config  *Config        `json:"config,omitempty"`
 }
-
-func (s *state) signedIn() bool { return s.Token != "" || s.Link != "" }
 
 func loadState(dir string) (state, error) {
 	var s state
@@ -29,19 +21,13 @@ func loadState(dir string) (state, error) {
 		return s, err
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "state.json"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return s, err
+	if errors.Is(err, os.ErrNotExist) {
+		return s, nil
 	}
 	if err == nil && json.Unmarshal(data, &s) != nil {
-		s = state{} // a damaged file: sign in again
+		s = state{} // a damaged file: add the subscription again
 	}
-	if s.Device == "" {
-		id := make([]byte, 16)
-		rand.Read(id)
-		s.Device = hex.EncodeToString(id)
-		return s, s.save(dir)
-	}
-	return s, nil
+	return s, err
 }
 
 func (s *state) save(dir string) error {

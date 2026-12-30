@@ -93,7 +93,7 @@ func resetAdmin(data, name string) error {
 			ON CONFLICT(name) DO UPDATE SET password=excluded.password, admin=1, disabled=0`, name, hash, randomHex(24), time.Now().Unix()); err != nil {
 			return err
 		}
-		_, err := tx.Exec("DELETE FROM sessions WHERE device='' AND user_id=(SELECT id FROM users WHERE name=?)", name)
+		_, err := tx.Exec("DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE name=?)", name)
 		return err
 	}); err != nil {
 		return err

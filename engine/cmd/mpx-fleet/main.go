@@ -25,20 +25,20 @@ import (
 
 const usage = `MPX Fleet 客户端
 
-  sudo mpx-fleet install      装成开机自动运行的服务，并登录
+  sudo mpx-fleet install      装成开机自动运行的服务，并添加订阅
   mpx-fleet status            查看账号、落地和本地端口
-  mpx-fleet login [面板地址]  用账号登录
-  mpx-fleet link [个人链接]   用个人链接登录
+  mpx-fleet sub [订阅链接]    添加或更换订阅
+  mpx-fleet update            马上同步一次（平时会自动同步）
   mpx-fleet connect           连接
   mpx-fleet disconnect        断开
   mpx-fleet port 落地 端口    换一个本地端口，端口填 0 恢复面板设置的
   mpx-fleet logs              查看日志
-  mpx-fleet logout            退出登录
+  mpx-fleet remove            删除订阅
   sudo mpx-fleet uninstall    卸载
   mpx-fleet version
 
 不装成服务：mpx-fleet run 在前台运行，另开一个窗口使用上面的命令。
-选项 --state 文件夹：换一个地方保存账号，写在命令后面。
+选项 --state 文件夹：换一个地方保存订阅，写在命令后面。
 `
 
 func main() {
@@ -59,14 +59,12 @@ func run(ctx context.Context, args []string) error {
 	}
 	f := flag.NewFlagSet(command, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
-	host, _ := os.Hostname()
 	platform := runtime.GOOS
 	if platform == "darwin" {
 		platform = "macos"
 	}
 	dir := f.String("state", defaultState(), "")
 	device := fleet.Device{}
-	f.StringVar(&device.Name, "name", host, "")
 	f.StringVar(&device.Platform, "platform", platform, "")
 	f.StringVar(&device.Version, "app-version", multipath.Version, "")
 	if err := f.Parse(args); err != nil {

@@ -2,7 +2,6 @@ package fleet
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,32 +20,22 @@ func panel(t *testing.T, status *string) *httptest.Server {
 		if *status != "active" {
 			tunnels = "[]"
 		}
-		answer(w, 200, `{"api":1,"revision":"`+*status+`","interval":60,"account":{"name":"a","status":"`+*status+`"},"tunnels":`+tunnels+`}`)
+		answer(w, 200, `{"api":1,"name":"P","downloads":[{"platform":"linux","version":"1.10.0","url":"https://example.com/x"}],"revision":"`+*status+`","interval":60,"account":{"name":"a","status":"`+*status+`"},"tunnels":`+tunnels+`}`)
 	}
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/sub/api/v1/mpx/info":
-			answer(w, 200, `{"api":1,"name":"P","edition":"provision","features":["downloads"]}`)
-		case "/sub/api/v1/mpx/login":
-			var in struct{ Password string }
-			json.NewDecoder(r.Body).Decode(&in)
-			if in.Password != "right" {
-				answer(w, 401, `{"error":{"code":"login_failed","message":"no"}}`)
-				return
+		case "/api/v1/mpx/sub/abc", "/s/xyz":
+			if r.URL.Query().Get("flag") != "mpx" {
+				answer(w, 200, "dm1lc3M6Ly8=")
+			} else if *status == "gone" {
+				answer(w, 404, `{"error":{"code":"not_found","message":"no"}}`)
+			} else {
+				config(w)
 			}
-			answer(w, 200, `{"token":"tok"}`)
-		case "/sub/api/v1/mpx/config":
-			if *status == "gone" || r.Header.Get("Authorization") != "Bearer tok" {
-				answer(w, 401, `{"error":{"code":"unauthorized","message":"no"}}`)
-				return
-			}
-			config(w)
-		case "/sub/api/v1/mpx/link/abc":
-			config(w)
-		case "/sub/api/v1/mpx/link/old":
-			answer(w, 404, `{"error":{"code":"not_found","message":"no"}}`)
-		case "/sub/api/v1/mpx/downloads":
-			answer(w, 200, `{"items":[{"platform":"linux","version":"1.10.0","url":"https://example.com/x"}]}`)
+		case "/s/old":
+			answer(w, 403, `{"status":"fail","message":"token is error","data":null,"error":null}`)
+		case "/s/plain":
+			answer(w, 200, "dm1lc3M6Ly8=")
 		default:
 			http.NotFound(w, r)
 		}
@@ -58,10 +47,9 @@ func panel(t *testing.T, status *string) *httptest.Server {
 func TestAgent(t *testing.T) {
 	status, dir, ctx := "active", t.TempDir(), context.Background()
 	p := panel(t, &status)
-	base := p.URL + "/sub"
 	log := &strings.Builder{}
 	open := func() *Agent {
-		a, err := New(dir, Device{Name: "d", Platform: "linux", Version: "1.9.0"}, func(s string) { log.WriteString(s + "\n") })
+		a, err := New(dir, Device{Platform: "linux", Version: "1.9.0"}, func(s string) { log.WriteString(s + "\n") })
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -81,9 +69,11 @@ func TestAgent(t *testing.T) {
 		}
 	}
 	want(Command{Do: "connect"}, "invalid")
-	want(Command{Do: "login", Panel: p.URL, Account: "a", Password: "right"}, "failed")
-	want(Command{Do: "login", Panel: base, Account: "a", Password: "wrong"}, "login_failed")
-	want(Command{Do: "login", Panel: base + "/admin/", Account: "a", Password: "right"}, "")
+	want(Command{Do: "subscribe", Link: ""}, "invalid")
+	want(Command{Do: "subscribe", Link: p.URL}, "invalid")
+	want(Command{Do: "subscribe", Link: p.URL + "/s/old"}, "invalid")
+	want(Command{Do: "subscribe", Link: p.URL + "/s/plain"}, "failed")
+	want(Command{Do: "subscribe", Link: " " + p.URL + "/api/v1/mpx/sub/abc\n"}, "")
 	want(Command{Do: "port", Tunnel: "1", Route: "l1", Port: 21002}, "invalid")
 	want(Command{Do: "port", Tunnel: "1", Route: "l3", Port: 3000}, "invalid")
 	want(Command{Do: "port", Tunnel: "1", Route: "l1", Port: 80}, "invalid")
@@ -92,34 +82,39 @@ func TestAgent(t *testing.T) {
 	want(Command{Do: "port", Tunnel: "1", Route: "l1", Port: 0}, "invalid") // l2 has it now
 	a = open()
 	s := a.Snapshot()
-	if s.SignedIn != "account" || s.Panel != base || len(s.Tunnels) != 1 || s.Tunnels[0].Entries[0].Port != 21003 || s.Tunnels[0].Entries[0].PanelPort != 21001 || s.Tunnels[0].State != "off" {
+	if !s.Subscribed || s.Name != "P" || "http://"+s.Site != p.URL || len(s.Tunnels) != 1 || s.Tunnels[0].Entries[0].Port != 21003 || s.Tunnels[0].Entries[0].PanelPort != 21001 || s.Tunnels[0].State != "off" {
 		t.Fatalf("after a restart: %+v", s)
 	}
-	a.checkUpdate(ctx)
 	if u := a.Snapshot().Update; u == nil || u.Version != "1.10.0" {
 		t.Fatalf("update: %+v", u)
 	}
 	status = "expired"
 	a.refresh(ctx)
-	if s = a.Snapshot(); s.Notice != "账号已到期" || len(s.Tunnels) != 0 || s.SignedIn == "" {
+	if s = a.Snapshot(); s.Notice != "账号已到期" || len(s.Tunnels) != 0 || !s.Subscribed {
 		t.Fatalf("expired: %+v", s)
 	}
 	status = "gone"
 	a.refresh(ctx)
-	if s = a.Snapshot(); s.SignedIn != "" || s.Problem == "" || s.Panel != base {
+	if s = a.Snapshot(); s.Subscribed || s.Problem == "" {
 		t.Fatalf("signed out: %+v", s)
 	}
 	status = "active"
-	want(Command{Do: "link", Link: base + "/api/v1/mpx/link/old"}, "invalid")
-	want(Command{Do: "link", Link: base}, "invalid")
-	want(Command{Do: "link", Link: base + "/api/v1/mpx/link/abc"}, "")
-	want(Command{Do: "devices"}, "invalid")
+	want(Command{Do: "subscribe", Link: p.URL + "/s/xyz?flag=clash&x=1"}, "")
+	want(Command{Do: "port", Tunnel: "1", Route: "l1", Port: 21003}, "")
+	want(Command{Do: "subscribe", Link: p.URL + "/api/v1/mpx/sub/abc"}, "")
+	if s = a.Snapshot(); s.Tunnels[0].Entries[0].Port != 21003 {
+		t.Fatal("another link of the same panel loses the ports")
+	}
 	p.Close()
 	a.refresh(ctx)
-	if s = a.Snapshot(); s.SignedIn != "link" || s.Problem == "" || len(s.Tunnels) != 1 {
+	if s = a.Snapshot(); !s.Subscribed || s.Problem == "" || len(s.Tunnels) != 1 {
 		t.Fatalf("panel away: %+v", s)
 	}
-	if strings.Contains(log.String(), "abc") || strings.Contains(log.String(), "tok") || strings.Contains(s.Problem, "abc") {
+	if strings.Contains(log.String(), "abc") || strings.Contains(log.String(), "xyz") || strings.Contains(s.Problem, "abc") {
 		t.Fatal("a secret in the log")
+	}
+	want(Command{Do: "unsubscribe"}, "")
+	if s = open().Snapshot(); s.Subscribed || len(s.Tunnels) != 0 {
+		t.Fatalf("unsubscribed: %+v", s)
 	}
 }

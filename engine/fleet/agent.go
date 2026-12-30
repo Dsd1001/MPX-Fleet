@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -18,14 +17,12 @@ import (
 )
 
 const (
-	retryPanel   = 15 * time.Second
-	keyThrottle  = 5 * time.Second
-	updatesEvery = 12 * time.Hour
+	retryPanel  = 15 * time.Second
+	keyThrottle = 5 * time.Second
 )
 
-// Device is how this device appears in the list of the user.
+// Device tells which download would update this client.
 type Device struct {
-	Name     string
 	Platform string
 	Version  string
 }
@@ -37,19 +34,17 @@ type Agent struct {
 	kick   chan struct{} // ask the panel now
 	key    atomic.Int64  // when a tunnel last asked for another key
 
-	account sync.Mutex // one sign-in or refresh at a time
+	asking sync.Mutex // one request at a time
 
 	mu      sync.Mutex
 	state   state
 	problem string // why the panel could not be asked
-	update  *Download
-	checked time.Time
 	runners map[string]*runner
 	broken  map[string]string
 	parent  context.Context
 }
 
-// New opens the folder where this device keeps its account. log gets one line
+// New opens the folder where this device keeps its subscription. log gets one line
 // for whatever a user may want to know later; it never holds a secret.
 func New(dir string, device Device, log func(string)) (*Agent, error) {
 	s, err := loadState(dir)
@@ -67,7 +62,6 @@ func (a *Agent) Run(ctx context.Context) {
 	a.mu.Unlock()
 	for ctx.Err() == nil {
 		wait := a.refresh(ctx)
-		a.checkUpdate(ctx)
 		select {
 		case <-ctx.Done():
 		case <-a.kick:
@@ -89,25 +83,19 @@ func (a *Agent) ask() {
 
 // refresh asks the panel once and returns when to ask again.
 func (a *Agent) refresh(ctx context.Context) time.Duration {
-	a.account.Lock()
-	defer a.account.Unlock()
+	a.asking.Lock()
+	defer a.asking.Unlock()
 	a.mu.Lock()
-	s := a.state
+	link := a.state.Link
 	a.mu.Unlock()
-	if !s.signedIn() {
+	if link == "" {
 		return time.Hour
 	}
-	c, err := fetch(ctx, s)
+	c, err := fetch(ctx, link)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	switch code(err) {
-	case "":
-	case "unauthorized", "not_found":
-		message := "登录已失效，请重新登录"
-		if s.Link != "" {
-			message = "个人链接已失效，请换成新的链接"
-		}
-		a.signOut(message)
+	if err == errGone {
+		a.drop(err.Error())
 		return time.Hour
 	}
 	if err != nil {
@@ -125,26 +113,11 @@ func (a *Agent) refresh(ctx context.Context) time.Duration {
 	return time.Duration(min(3600, max(10, c.Interval))) * time.Second
 }
 
-func fetch(ctx context.Context, s state) (*Config, error) {
-	address, token := s.Panel+apiPath+"config", s.Token
-	if s.Link != "" {
-		address, token = s.Link, ""
-	}
-	var c Config
-	if _, err := call(ctx, address, token, nil, &c); err != nil {
-		return nil, err
-	}
-	if c.API != apiVersion {
-		return nil, errors.New("面板的版本和这个客户端不配套，请更新客户端")
-	}
-	return &c, nil
-}
-
 // setConfig takes over a configuration. The caller holds mu.
 func (a *Agent) setConfig(c *Config) {
 	old := a.state.Config
 	a.state.Config = c
-	if old != nil && old.Revision == c.Revision && old.Account == c.Account && len(old.Tunnels) == len(c.Tunnels) {
+	if old != nil && old.Revision == c.Revision && old.Account == c.Account && old.Name == c.Name && slices.Equal(old.Downloads, c.Downloads) {
 		return
 	}
 	a.save()
@@ -165,12 +138,14 @@ func (a *Agent) save() {
 	}
 }
 
-func (a *Agent) signOut(message string) {
-	a.state = state{Device: a.state.Device, Panel: a.state.Panel, Info: a.state.Info}
-	a.problem = message
+// drop forgets the subscription and says why. The caller holds mu.
+func (a *Agent) drop(message string) {
+	a.state, a.problem = state{}, message
 	a.save()
 	a.apply()
-	a.log(message)
+	if message != "" {
+		a.log(message)
+	}
 }
 
 // StatusMessage explains why an account gets no tunnels.
@@ -341,18 +316,12 @@ func (a *Agent) event(r *runner, e client.Event) {
 
 // Command is one request to the agent. See docs/INTEGRATION.zh-CN.md.
 type Command struct {
-	ID       json.RawMessage `json:"id,omitempty"`
-	Do       string          `json:"do"`
-	Panel    string          `json:"panel,omitempty"`
-	Account  string          `json:"account,omitempty"`
-	Password string          `json:"password,omitempty"`
-	New      string          `json:"new,omitempty"`
-	Invite   string          `json:"invite,omitempty"`
-	Link     string          `json:"link,omitempty"`
-	Device   string          `json:"device,omitempty"`
-	Tunnel   string          `json:"tunnel,omitempty"`
-	Route    string          `json:"route,omitempty"`
-	Port     int             `json:"port,omitempty"`
+	ID     json.RawMessage `json:"id,omitempty"`
+	Do     string          `json:"do"`
+	Link   string          `json:"link,omitempty"`
+	Tunnel string          `json:"tunnel,omitempty"`
+	Route  string          `json:"route,omitempty"`
+	Port   int             `json:"port,omitempty"`
 }
 
 type Reply struct {
@@ -379,25 +348,14 @@ func (a *Agent) do(ctx context.Context, c Command) (any, error) {
 	switch c.Do {
 	case "state":
 		return a.Snapshot(), nil
-	case "info":
-		_, info, err := findPanel(ctx, c.Panel)
-		return info, err
-	case "login":
-		return nil, a.login(ctx, c)
-	case "link":
-		return nil, a.useLink(ctx, c.Link)
-	case "register":
-		panel, _, err := findPanel(ctx, c.Panel)
-		if err == nil {
-			var ok struct{}
-			_, err = call(ctx, panel+apiPath+"register", "", map[string]string{"account": c.Account, "password": c.Password, "invite": c.Invite}, &ok)
-		}
-		if err != nil {
-			return nil, err
-		}
-		return nil, a.login(ctx, c)
-	case "logout":
-		a.logout(ctx)
+	case "subscribe":
+		return nil, a.subscribe(ctx, c.Link)
+	case "unsubscribe":
+		a.asking.Lock()
+		defer a.asking.Unlock()
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.drop("")
 		return nil, nil
 	case "connect", "disconnect":
 		return nil, a.connect(c.Do == "connect")
@@ -406,128 +364,43 @@ func (a *Agent) do(ctx context.Context, c Command) (any, error) {
 		return a.Snapshot(), nil
 	case "port":
 		return nil, a.setPort(c.Tunnel, c.Route, c.Port)
-	case "devices":
-		return a.panel(ctx, "devices", nil)
-	case "remove_device":
-		out, err := a.panel(ctx, "devices/remove", map[string]string{"id": c.Device})
-		a.ask()
-		return out, err
-	case "my_link":
-		return a.panel(ctx, "link", nil)
-	case "reset_link":
-		out, err := a.panel(ctx, "link/reset", struct{}{})
-		a.ask()
-		return out, err
-	case "password":
-		return a.panel(ctx, "password", map[string]string{"old": c.Password, "new": c.New})
 	}
 	return nil, invalid("不认识的命令：" + c.Do)
 }
 
-// panel asks for something that needs an account.
-func (a *Agent) panel(ctx context.Context, path string, in any) (json.RawMessage, error) {
-	a.mu.Lock()
-	base, token := a.state.Panel, a.state.Token
-	a.mu.Unlock()
-	if token == "" {
-		return nil, invalid("用账号登录后才能使用")
-	}
-	var out json.RawMessage
-	_, err := call(ctx, base+apiPath+path, token, in, &out)
-	return out, err
-}
-
-func (a *Agent) login(ctx context.Context, c Command) error {
-	if c.Account = strings.TrimSpace(c.Account); c.Account == "" || c.Password == "" {
-		return invalid("请填写账号和密码")
-	}
-	panel, info, err := findPanel(ctx, c.Panel)
+// subscribe takes over a subscription once it has arrived.
+func (a *Agent) subscribe(ctx context.Context, pasted string) error {
+	link, err := readLink(pasted)
 	if err != nil {
 		return err
 	}
-	a.account.Lock()
-	defer a.account.Unlock()
-	a.mu.Lock()
-	id := a.state.Device
-	a.mu.Unlock()
-	var out struct {
-		Token string `json:"token"`
-	}
-	_, err = call(ctx, panel+apiPath+"login", "", map[string]any{"account": c.Account, "password": c.Password, "device": map[string]string{
-		"id": id, "name": a.device.Name, "platform": a.device.Platform, "version": a.device.Version,
-	}}, &out)
-	if err != nil {
-		return err
-	}
-	if out.Token == "" {
-		return errors.New("面板的回复不完整")
-	}
-	return a.signIn(ctx, state{Panel: panel, Info: info, Token: out.Token})
-}
-
-func (a *Agent) useLink(ctx context.Context, link string) error {
-	link = strings.TrimSpace(link)
-	u, err := url.Parse(link)
-	if err != nil || u.Host == "" || !strings.Contains(u.Path, apiPath+"link/") {
-		return invalid("这不是个人链接，它的样子是 https://面板地址/api/v1/mpx/link/…")
-	}
-	panel, info, err := findPanel(ctx, link)
-	if err != nil {
-		return err
-	}
-	_, token, _ := strings.Cut(u.Path, apiPath+"link/")
-	a.account.Lock()
-	defer a.account.Unlock()
-	return a.signIn(ctx, state{Panel: panel, Info: info, Link: panel + apiPath + "link/" + url.PathEscape(token)})
-}
-
-// signIn takes over an account once its configuration has arrived. The caller
-// holds account.
-func (a *Agent) signIn(ctx context.Context, next state) error {
-	c, err := fetch(ctx, next)
-	if code(err) == "not_found" {
-		return invalid("个人链接无效或已重置")
+	a.asking.Lock()
+	defer a.asking.Unlock()
+	c, err := fetch(ctx, link)
+	if err == errGone {
+		return invalid("订阅链接无效或已重置，请重新复制")
 	}
 	if err != nil {
 		return err
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	next.Device = a.state.Device
-	if next.Panel == a.state.Panel {
-		next.Ports = a.state.Ports
+	next := state{Link: link, Connect: a.state.Connect}
+	if site(link) == site(a.state.Link) {
+		next.Ports = a.state.Ports // the same panel, with another link
 	}
 	a.state, a.problem = next, ""
-	a.update, a.checked = nil, time.Time{}
-	a.log("已登录 " + next.Info.Name)
+	a.log("已添加订阅 " + c.Name)
 	a.setConfig(c)
 	a.ask()
 	return nil
 }
 
-func (a *Agent) logout(ctx context.Context) {
-	a.account.Lock()
-	defer a.account.Unlock()
-	a.mu.Lock()
-	s := a.state
-	a.state = state{Device: s.Device, Panel: s.Panel, Info: s.Info}
-	a.problem = ""
-	a.save()
-	a.apply()
-	a.mu.Unlock()
-	if s.Token != "" {
-		var ok struct{}
-		if _, err := call(ctx, s.Panel+apiPath+"logout", s.Token, struct{}{}, &ok); err != nil {
-			a.log("已退出，但没有通知到面板：" + err.Error())
-		}
-	}
-}
-
 func (a *Agent) connect(on bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if on && !a.state.signedIn() {
-		return invalid("请先登录")
+	if on && a.state.Link == "" {
+		return invalid("请先添加订阅")
 	}
 	if a.state.Connect != on {
 		a.state.Connect = on
@@ -583,27 +456,17 @@ func (a *Agent) setPort(tunnel, route string, port int) error {
 	return nil
 }
 
-func (a *Agent) checkUpdate(ctx context.Context) {
-	a.mu.Lock()
-	panel, due := a.state.Panel, a.state.signedIn() && time.Since(a.checked) > updatesEvery && slices.Contains(a.state.Info.Features, "downloads")
-	a.mu.Unlock()
-	if !due {
-		return
+// update is the newer client in the subscription, if there is one.
+func (a *Agent) update() *Download {
+	if a.state.Config == nil {
+		return nil
 	}
-	var list struct {
-		Items []Download `json:"items"`
-	}
-	if _, err := call(ctx, panel+apiPath+"downloads", "", nil, &list); err != nil {
-		return
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.checked, a.update = time.Now(), nil
-	for _, d := range list.Items {
+	for _, d := range a.state.Config.Downloads {
 		if d.Platform == a.device.Platform && newer(d.Version, a.device.Version) && (strings.HasPrefix(d.URL, "https://") || strings.HasPrefix(d.URL, "http://")) {
-			a.update = &d
+			return &d
 		}
 	}
+	return nil
 }
 
 // newer compares versions such as 1.2.10.
@@ -641,32 +504,26 @@ type TunnelView struct {
 }
 
 type Snapshot struct {
-	Version  string       `json:"version"`
-	Engine   string       `json:"engine"`
-	SignedIn string       `json:"signed_in"` // "", "account" or "link"
-	Panel    string       `json:"panel"`
-	Info     Info         `json:"info"`
-	Account  *Account     `json:"account,omitempty"`
-	Notice   string       `json:"notice,omitempty"`  // why the account gets no tunnels
-	Problem  string       `json:"problem,omitempty"` // the panel cannot be reached, or the sign-in ended
-	Connect  bool         `json:"connect"`
-	Tunnels  []TunnelView `json:"tunnels"`
-	Update   *Download    `json:"update,omitempty"`
+	Version    string       `json:"version"`
+	Engine     string       `json:"engine"`
+	Subscribed bool         `json:"subscribed"`
+	Name       string       `json:"name"` // of the panel
+	Site       string       `json:"site"` // its host, never the whole link
+	Account    *Account     `json:"account,omitempty"`
+	Notice     string       `json:"notice,omitempty"`  // why the account gets no tunnels
+	Problem    string       `json:"problem,omitempty"` // the panel cannot be reached, or the link has ended
+	Connect    bool         `json:"connect"`
+	Tunnels    []TunnelView `json:"tunnels"`
+	Update     *Download    `json:"update,omitempty"`
 }
 
 func (a *Agent) Snapshot() Snapshot {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	s := Snapshot{Version: a.device.Version, Engine: multipath.Version, Panel: a.state.Panel, Info: a.state.Info, Problem: a.problem, Connect: a.state.Connect, Tunnels: []TunnelView{}, Update: a.update}
-	switch {
-	case a.state.Token != "":
-		s.SignedIn = "account"
-	case a.state.Link != "":
-		s.SignedIn = "link"
-	}
-	if a.state.Config != nil {
-		account := a.state.Config.Account
-		s.Account, s.Notice = &account, StatusMessage(account.Status)
+	s := Snapshot{Version: a.device.Version, Engine: multipath.Version, Subscribed: a.state.Link != "", Site: site(a.state.Link), Problem: a.problem, Connect: a.state.Connect, Tunnels: []TunnelView{}, Update: a.update()}
+	if c := a.state.Config; c != nil {
+		account := c.Account
+		s.Name, s.Account, s.Notice = c.Name, &account, StatusMessage(account.Status)
 	}
 	tunnels, _ := a.tunnels()
 	for _, c := range tunnels {

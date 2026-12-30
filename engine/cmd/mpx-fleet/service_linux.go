@@ -106,7 +106,7 @@ func install(dir string) error {
 		return errors.New("服务没有正常启动，请运行 mpx-fleet logs 查看原因")
 	}
 	if again {
-		fmt.Println("已更新，登录和设置不变。")
+		fmt.Println("已更新，订阅和设置不变。")
 	} else {
 		fmt.Println("已安装，开机会自动运行。")
 	}
@@ -114,16 +114,12 @@ func install(dir string) error {
 	if err := send(dir, fleet.Command{Do: "state"}, &s); err != nil {
 		return err
 	}
-	if s.SignedIn != "" {
+	if s.Subscribed {
 		return status(dir)
 	}
 	fmt.Println()
-	command := "login"
-	if ask("用账号登录请按回车，用个人链接请输入 2：") == "2" {
-		command = "link"
-	}
 	for {
-		err := control(dir, command, nil)
+		err := control(dir, "sub", nil)
 		if err == nil {
 			return nil
 		}
@@ -162,7 +158,6 @@ func uninstall() error {
 	if !installed() {
 		return errors.New("还没有安装")
 	}
-	send(serviceState, fleet.Command{Do: "logout"}, nil) // frees the place of this device
 	if err := systemctl("disable", "--now", "mpx-fleet"); err != nil {
 		return err
 	}

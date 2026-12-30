@@ -126,7 +126,7 @@
         "users": {
             "version": 1,
             "title": "用户链接",
-            "description": "点右边的编辑，可以复制个人链接、设置设备数、重置。链接等同于密码，不要外传。",
+            "description": "用户在客户端里粘贴 Xboard 的订阅链接就能用，一般不需要这里。点右边的编辑，可以复制单独的 MPX 链接、设置设备数、重置。",
             "id_field": "id",
             "api": { "list": "/mpx/user/fetch", "save": "/mpx/user/save", "delete": "/mpx/user/save" },
             "columns": [
@@ -137,18 +137,18 @@
                 { "key": "online", "title": "设备（在线 / 上限）", "type": "string" }
             ],
             "form": {
-                "api_key": { "type": "text", "label": "个人链接", "description": "在 MPX Fleet 客户端里选「个人链接」。用户也可以直接用邮箱和密码登录。改这里不起作用", "value": "" },
+                "api_key": { "type": "text", "label": "MPX 订阅链接", "description": "只包含隧道，作用和 Xboard 的订阅链接一样。等同于密码，不要外传。改这里不起作用", "value": "" },
                 "devices": { "type": "number", "label": "设备数", "description": "填 0 就用 Xboard 里的设备数", "value": 0 },
-                "reset": { "type": "boolean", "label": "重置", "description": "断开所有设备，旧链接失效，用户要重新登录", "value": false }
+                "reset": { "type": "boolean", "label": "重置", "description": "更换隧道密钥，旧的 MPX 链接失效。要让 Xboard 的订阅链接也失效，请在 Xboard 的用户管理里重置订阅", "value": false }
             },
             "actions": { "create": false, "edit": true, "delete": false }
         },
         "online": {
             "version": 1,
             "title": "在线设备",
-            "description": "现在连着隧道的用户。点垃圾桶会断开他的所有设备并让他重新登录，不会删除用户。",
+            "description": "现在连着隧道的用户。要停用某个人，请在 Xboard 的用户管理里封禁或重置订阅，约十秒内断开。",
             "id_field": "id",
-            "api": { "list": "/mpx/online/fetch", "save": "/mpx/online/drop", "delete": "/mpx/online/drop" },
+            "api": { "list": "/mpx/online/fetch", "save": "/mpx/user/save", "delete": "/mpx/user/save" },
             "columns": [
                 { "key": "email", "title": "用户", "type": "string", "searchable": true, "sortable": true },
                 { "key": "tunnel", "title": "隧道", "type": "string", "searchable": true, "sortable": true },
@@ -156,7 +156,7 @@
                 { "key": "connections", "title": "连接数", "type": "number", "sortable": true }
             ],
             "form": {},
-            "actions": { "create": false, "edit": false, "delete": true }
+            "actions": { "create": false, "edit": false, "delete": false }
         }
     }
 }

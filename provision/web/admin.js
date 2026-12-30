@@ -1,4 +1,4 @@
-import {h, session, call, client, act, toast, copy, dialog, confirmed, bytes, day, time, platforms, devices, signIn} from './app.js';
+import {h, session, call, client, act, toast, copy, dialog, confirmed, bytes, day, time, platforms, signIn} from './app.js';
 
 const root = document.getElementById('root'), GB = 1024 ** 3;
 const RELEASE = 'https://github.com/Dsd1001/mpx-fleet/releases/latest/download/install-exit.sh';
@@ -142,8 +142,8 @@ async function users() {
   const more = async u => {
     const d = await api(`users/${u.id}/detail`);
     const again = async text => { document.querySelector('dialog')?.close(); toast(text); await show(); };
-    dialog(u.name, h('h2', {}, '设备'), devices(d.devices, async x => { await api('users/remove-device', {id: u.id, device: x.id}); again('已移除'); }), h('h2', {style: 'margin-top:18px'}, '个人链接'),
-      h('div', {class: 'row'}, h('button', {onclick: () => copy(d.link)}, '复制'), h('button', {class: 'bad', onclick: act(async () => { if (await confirmed('重置个人链接', '旧链接马上失效，密钥也会更换。', '重置')) { await api('users/reset-link', {id: u.id}); again('已重置'); } })}, '重置')),
+    dialog(u.name, h('h2', {}, '订阅链接'), h('p', {class: 'soft', style: 'margin-top:0'}, '发给这个用户，粘贴到客户端里就能用。'),
+      h('div', {class: 'row'}, h('button', {onclick: () => copy(d.subscription)}, '复制'), h('button', {class: 'bad', onclick: act(async () => { if (await confirmed('重置订阅链接', '旧链接马上失效，密钥也会更换。用户的每台设备都要换成新的链接。', '重置')) { await api('users/reset-link', {id: u.id}); again('已重置'); } })}, '重置')),
       h('h2', {style: 'margin-top:18px'}, '流量'), h('p', {}, `上传 ${bytes(u.up)}，下载 ${bytes(u.down)} `, h('button', {class: 'link bad', onclick: act(async () => { if (await confirmed('清零流量', '把已用流量改为 0。', '清零')) { await api('users/reset-traffic', {id: u.id}); again('已清零'); } })}, '清零')),
       d.days.length > 0 && h('table', {}, d.days.map(x => h('tr', {}, h('td', {}, x.day), h('td', {}, '↑ ' + bytes(x.up)), h('td', {}, '↓ ' + bytes(x.down))))));
   };
@@ -153,8 +153,8 @@ async function users() {
   const status = u => u.disabled ? state(false, '', '停用') : u.expires_at && u.expires_at <= now ? state(false, '', '到期') : u.traffic_limit && u.up + u.down >= u.traffic_limit ? state(false, '', '流量用完') : u.online ? state(true, `在线 ${u.online}`) : h('span', {class: 'tag'}, '离线');
   return [head(`用户（${total}）`, h('button', {onclick: act(batch)}, '批量新建'), plus('新建用户', () => open(fresh))),
     h('form', {class: 'row', style: 'margin-bottom:14px', onsubmit: e => { e.preventDefault(); filter.q = search.value; filter.page = 0; show(); }}, h('div', {class: 'grow'}, search), group, h('button', {}, '搜索')),
-    table(['账号', '状态', '权限组', '到期', '流量', '设备', ''], items.map(u => [h('div', {}, h('b', {}, u.name), ' ', u.admin ? h('span', {class: 'tag'}, '管理员') : null, u.note && h('small', {}, u.note)), status(u), u.group_name || h('span', {class: 'warn'}, '无'), day(u.expires_at),
-      bytes(u.up + u.down) + (u.traffic_limit ? ' / ' + bytes(u.traffic_limit) : ''), u.devices + (u.device_limit ? ' / ' + u.device_limit : ''), [h('button', {class: 'link', onclick: act(() => more(u))}, '详情'), edit(() => open(u)), drop('users', u, u.name, '这个用户会马上断开，流量记录也会删除。')]]), '没有用户'),
+    table(['账号', '状态', '权限组', '到期', '流量', '设备数', ''], items.map(u => [h('div', {}, h('b', {}, u.name), ' ', u.admin ? h('span', {class: 'tag'}, '管理员') : null, u.note && h('small', {}, u.note)), status(u), u.group_name || h('span', {class: 'warn'}, '无'), day(u.expires_at),
+      bytes(u.up + u.down) + (u.traffic_limit ? ' / ' + bytes(u.traffic_limit) : ''), u.device_limit || '不限', [h('button', {class: 'link', onclick: act(() => more(u))}, '订阅和流量'), edit(() => open(u)), drop('users', u, u.name, '这个用户会马上断开，流量记录也会删除。')]]), '没有用户'),
     total > 50 && h('div', {class: 'row', style: 'justify-content:center'}, h('button', {disabled: filter.page === 0, onclick: () => { filter.page--; show(); }}, '上一页'), `${filter.page + 1} / ${Math.ceil(total / 50)}`, h('button', {disabled: (filter.page + 1) * 50 >= total, onclick: () => { filter.page++; show(); }}, '下一页'))];
 }
 
@@ -167,15 +167,15 @@ async function invites() {
 }
 
 async function downloads() {
-  const items = Object.fromEntries((await client('downloads')).items.map(i => [i.platform, i]));
+  const items = Object.fromEntries((await client('info')).downloads.map(i => [i.platform, i]));
   const open = p => form(platforms[p] + ' 客户端', [['version', '版本号', 'text', {placeholder: '1.0.0'}], ['url', '下载地址', 'text', {hint: '清空就是取消'}], ['sha256', 'SHA-256', 'text', {hint: '可以不填'}], ['notes', '说明', 'text']], items[p] || {}, v => api('downloads/save', {...v, platform: p}));
   return [head('客户端下载'), table(['系统', '版本', '下载地址', ''], ['windows', 'macos', 'android', 'linux'].map(p => [platforms[p], items[p]?.version || '—', items[p] ? h('code', {}, items[p].url) : h('span', {class: 'soft'}, '没有设置'), [edit(() => open(p))]]), ''),
-    h('p', {class: 'soft'}, '这里的地址显示在用户网页上，客户端也会用版本号提醒更新。')];
+    h('p', {class: 'soft'}, '这里的地址显示在用户网页上，客户端也会按版本号提醒更新。')];
 }
 
 async function settings() {
   const s = await api('settings');
-  const open = () => form('系统设置', [['name', '面板名称', 'text'], ['public_url', '面板地址', 'text', {placeholder: s.detected_url, hint: '用在同步地址和个人链接里，不填就用浏览器里的地址。'}]], s, async v => { await api('settings/save', v); info.name = v.name; });
+  const open = () => form('系统设置', [['name', '面板名称', 'text'], ['public_url', '面板地址', 'text', {placeholder: s.detected_url, hint: '用在同步地址和订阅链接里，不填就用浏览器里的地址。'}]], s, async v => { await api('settings/save', v); info.name = v.name; });
   return [head('系统设置', h('button', {class: 'main', onclick: open}, '编辑')), h('div', {class: 'card'}, h('p', {}, '面板名称：' + s.name), h('p', {}, '面板地址：' + (s.public_url || s.detected_url + '（自动识别）')), h('p', {style: 'margin-bottom:0'}, '版本：' + s.version)),
     h('div', {class: 'card'}, h('h2', {}, '备份'), h('p', {style: 'margin:0'}, '在面板服务器上运行安装脚本，选择「备份」。备份里有所有用户的密钥，请妥善保管。'))];
 }

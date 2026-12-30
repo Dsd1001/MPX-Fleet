@@ -3,71 +3,41 @@
 MPX Provision 和 Xboard 插件实现的是**同一套接口**，所以同一个客户端、同一个出口程序对两边都能用。
 `api/conformance.py` 是这份规范的自动测试，两个后端都必须通过。
 
-- [客户端接口](#客户端接口)：给 App 和第三方客户端用
+只有两个接口：
+
+- [订阅接口](#订阅接口)：给 App 和第三方客户端用。一条链接，不需要登录
 - [出口接口](#出口接口)：给 `mpx-exit` 用
 
 ## 共同约定
 
-- 地址前缀是 `<面板地址>/api/v1/mpx`，例如 `https://panel.example.com/api/v1/mpx/info`。
-- 请求和回复都是 UTF-8 的 JSON。时间是 Unix 秒，流量是字节，`0` 表示不限（到期时间的 `0` 是永不过期）。
+- 内容都是 UTF-8 的 JSON。时间是 Unix 秒，流量是字节，`0` 表示不限（到期时间的 `0` 是永不过期）。
 - 出错时 HTTP 状态码不是 2xx，内容是 `{"error":{"code":"…","message":"给用户看的中文"}}`。程序只判断 `code`。
 - 版本 1 以后**只增加字段，不改名、不删除**。遇到不认识的字段要忽略。不兼容的改动会使用新的 `api` 数字。
-- 令牌、密钥和个人链接都等于通行证。请使用 HTTPS，不要写进日志。
+- 订阅链接、同步地址和密钥都等于通行证。请使用 HTTPS，不要写进日志。
 
 | code | 状态码 | 含义 |
 |---|---|---|
+| `not_found` | 404 | 链接无效或已重置 |
 | `invalid` | 400 | 请求内容不对 |
-| `login_failed` | 401 | 账号或密码不对 |
-| `unauthorized` | 401 | 令牌无效或设备已被移除，需要重新登录 |
-| `account_disabled` | 403 | 账号被停用 |
-| `device_limit` | 409 | 登录的设备已满，先移除一台 |
-| `not_found` | 404 | 地址、链接或对象不存在 |
-| `rate_limited` | 429 | 尝试太多次，稍后再试 |
+| `rate_limited` | 429 | 请求太多，稍后再试 |
+| `internal` | 500 | 面板出错了，稍后再试 |
 
-## 客户端接口
+## 订阅接口
 
-需要登录的接口带请求头 `Authorization: Bearer <token>`。
+每个用户有一条**订阅链接**。客户端只需要它，用 `GET` 请求，请求时把参数 `flag` 设为 `mpx`，其他参数原样保留：
 
-### `GET /info`
+| 面板 | 用户拿到的链接 | 客户端请求 |
+|---|---|---|
+| Provision | `https://panel.example.com/api/v1/mpx/sub/<token>` | `…/sub/<token>?flag=mpx` |
+| Xboard | 平时用的订阅链接，例如 `https://panel.example.com/s/<token>` | `…/s/<token>?flag=mpx` |
+| Xboard | `https://panel.example.com/api/v1/mpx/sub/<token>`，由管理员在插件里复制 | `…/sub/<token>?flag=mpx` |
 
-不需要登录。客户端用它确认填写的地址是对的。
-
-```json
-{"api": 1, "name": "示例面板", "edition": "provision", "features": ["login", "link", "devices", "password", "register", "downloads"]}
-```
-
-`edition` 是 `provision` 或 `xboard`，只用于显示。`features` 里没有的功能就不要调用：
-
-| 功能 | 接口 | Provision | Xboard |
-|---|---|---|---|
-| `login` | `/login` `/logout` `/config` | ✓ | ✓ |
-| `link` | `/link` `/link/reset` `/link/{token}` | ✓ | ✓ |
-| `devices` | `/devices` `/devices/remove` | ✓ | ✓ |
-| `password` | `/password` | ✓ | 在 Xboard 里修改 |
-| `register` | `/register`（需要邀请码） | ✓ | 在 Xboard 里注册 |
-| `downloads` | `/downloads` | ✓ | ✓ |
-
-### `POST /login`
-
-```json
-{"account": "alice", "password": "…", "device": {"id": "随机生成并保存的标识", "name": "Alice 的手机", "platform": "android", "version": "1.0.0"}}
-```
-
-回复 `{"token": "…"}`。Xboard 版的 `account` 是 Xboard 的邮箱。
-
-- `device.id` 是 8–64 个字母、数字或 `-`，由客户端第一次启动时生成。同一个 `id` 再次登录不会多占一台设备。
-- 不带 `device` 得到的是网页会话，不占设备数，也不出现在设备列表里。客户端必须带上。
-- 设备数已满返回 `device_limit`。`platform` 是 `windows` `macos` `android` `linux` `ios` 或 `other`。
-
-`POST /logout`：让当前令牌失效，回复 `{"ok": true}`。
-
-### `GET /config`
-
-客户端需要的全部内容，一次给齐。`GET /link/{token}` 不需要登录，内容完全相同。
+`flag=mpx` 告诉 Xboard 返回隧道而不是节点。三种链接返回的内容格式完全相同：
 
 ```json
 {
   "api": 1,
+  "name": "示例面板",
   "revision": "9f2c…",
   "interval": 60,
   "account": {
@@ -84,35 +54,31 @@ MPX Provision 和 Xboard 插件实现的是**同一套接口**，所以同一个
       },
       "landings": {"entries": [{"route": "l1", "name": "办公室", "listen_port": 21001}]}
     }
-  ]
+  ],
+  "downloads": [{"platform": "windows", "version": "1.0.0", "url": "https://…", "sha256": "", "notes": ""}]
 }
 ```
 
+- `name` 是面板的名称，用来显示。
 - `tunnels` 里的**每一项可以原样交给引擎** `mpx-client run`，不需要改写。
 - 每个落地变成设备上的 `127.0.0.1:<listen_port>`，TCP 和 UDP 都可以用。面板保证同一个用户的端口不重复。
 - `status`：`active` 正常；`disabled` 停用；`expired` 到期；`traffic` 流量用完；`no_group` 没有可用的落地。不是 `active` 时 `tunnels` 是空的。
-- `revision` 只随 `tunnels` 变化。客户端每 `interval` 秒取一次，`revision` 变了才更新引擎。
-- 引擎报告 `"reason":"key"` 时说明密钥已更换，应该立即重新取一次；`"reason":"devices"` 说明同时在线的设备太多。
+- `device_limit` 是可以同时在线的设备数，由出口限制。
+- `downloads` 是管理员填写的客户端下载地址，可能是空的，客户端可以用它提醒更新。
 
-### 个人链接
+**客户端应该这样同步：**
 
-个人链接是一条网址，打开就是上面的配置，方便不想输密码的设备和第三方客户端。
+1. 每 `interval` 秒取一次。`revision` 只随 `tunnels` 变化，变了才需要更新引擎。
+2. 引擎报告 `"reason":"key"` 时说明密钥已更换，马上重新取一次；`"reason":"devices"` 说明同时在线的设备太多。
+3. 链接失效时停止使用，让用户换新的链接。失效的回复是 `not_found`；Xboard 自己的订阅链接则是 403，`message` 是 `token is error`。
+4. 其他错误（面板停机、网络不通）时，继续使用上次的内容。
+5. 回复不是上面的 JSON，说明这个面板没有 MPX（Xboard 没有启用插件时会返回节点）。
 
-- `GET /link` → `{"url": "https://panel.example.com/api/v1/mpx/link/…"}`
-- `POST /link/reset` → 新的 `{"url": "…"}`。旧链接立即失效，这个用户的密钥也全部更换。
+重置订阅后旧链接立即失效，密钥也全部更换。
 
-### 设备
+### 已经登录 Xboard 的客户端
 
-- `GET /devices` → `{"limit": 3, "devices": [{"id": "…", "name": "…", "platform": "android", "version": "1.0.0", "last_seen": 1790000000, "current": true}]}`
-- `POST /devices/remove`，内容 `{"id": "…"}` → `{"ok": true}`。被移除的设备要重新登录；用户的密钥同时更换，所以它手里的旧配置也不能再用，其他设备会自动取到新的。
-
-设备数的限制有两处：登录的设备不能超过它；出口也按它限制同时在线的设备，包括用个人链接的。
-
-### 可选功能
-
-- `POST /password`，内容 `{"old": "…", "new": "…"}` → `{"ok": true}`
-- `POST /register`，内容 `{"account": "…", "password": "…", "invite": "…"}` → `{"ok": true}`，之后正常登录
-- `GET /downloads` → `{"items": [{"platform": "windows", "version": "1.0.0", "url": "https://…", "sha256": "…", "notes": "…"}]}`，不需要登录
+自己做了 Xboard 登录的客户端不需要再处理订阅链接：`GET /api/v1/user/getSubscribe` 的回复里有一个 `mpx`，内容和上面完全相同。
 
 ## 出口接口
 

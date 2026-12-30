@@ -1,7 +1,6 @@
 package io.github.dsd1001.mpxfleet
 
 import android.content.Context
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONObject
@@ -40,7 +39,7 @@ object Core {
         val command = listOf(
             File(app.applicationInfo.nativeLibraryDir, "libmpxfleet.so").path, "agent",
             "--state", File(app.filesDir, "core").path,
-            "--platform", "android", "--name", Build.MODEL ?: "Android",
+            "--platform", "android",
             "--app-version", app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "",
         )
         thread(name = "core") {

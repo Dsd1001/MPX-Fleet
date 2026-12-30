@@ -48,17 +48,6 @@ return new class extends Migration {
             $table->unsignedInteger('link_rotation')->default(0);
             $table->unsignedInteger('devices')->default(0);
         });
-        $this->create('mpx_devices', function (Blueprint $table) {
-            $table->id();
-            $table->string('token', 64)->unique();
-            $table->unsignedBigInteger('user_id');
-            $table->string('device', 64)->nullable(); // null: a session of a web page
-            $table->string('name', 64)->default('');
-            $table->string('platform', 16)->default('other');
-            $table->string('version', 32)->default('');
-            $table->unsignedBigInteger('last_seen');
-            $table->unique(['user_id', 'device']);
-        });
         $this->create('mpx_options', function (Blueprint $table) {
             $table->string('name', 32)->primary();
             $table->string('value');

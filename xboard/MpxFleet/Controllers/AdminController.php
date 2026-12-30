@@ -299,16 +299,9 @@ class AdminController extends Controller
         DB::table('mpx_users')->insertOrIgnore(['user_id' => $user->id]);
         DB::table('mpx_users')->where('user_id', $user->id)->update(['devices' => $devices]);
         if ($request->boolean('reset')) {
-            self::signOut($user->id);
+            Access::reset($user->id);
         }
         return $this->success(true);
-    }
-
-    /** Ends every device and link. The user has to sign in again. */
-    private static function signOut(int $user): void
-    {
-        DB::table('mpx_devices')->where('user_id', $user)->delete();
-        Access::rotate($user, true);
     }
 
     // --- who is connected ---
@@ -324,16 +317,5 @@ class AdminController extends Controller
         }
         $emails = User::whereIn('id', $rows->pluck('user')->filter(fn($i) => ctype_digit($i)))->pluck('email', 'id');
         return AdminHelp::page($rows->map(fn($r) => ['email' => $emails[$r['user']] ?? '#' . $r['user']] + $r), $request, ['email', 'tunnel']);
-    }
-
-    /** The bin on this page signs a user out everywhere. */
-    public function onlineDrop(Request $request)
-    {
-        $user = explode('-', (string) $request->input('id'), 2)[1] ?? '';
-        if (!User::whereKey((int) $user)->exists()) {
-            Input::fail('这个用户已经不在了');
-        }
-        self::signOut((int) $user);
-        return $this->success(true);
     }
 }

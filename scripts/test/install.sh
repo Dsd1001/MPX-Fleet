@@ -24,7 +24,7 @@ print(urllib.request.urlopen(r).read().decode())
 P
 base=http://127.0.0.1:18080
 call() { python3 api.py $base "$token" "$@"; }
-sign_in() { token=; token=$(call /api/v1/mpx/login "{\"account\":\"admin\",\"password\":\"$1\"}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])'); }
+sign_in() { token=; token=$(call /api/portal/login "{\"account\":\"admin\",\"password\":\"$1\"}" | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])'); }
 sign_in "$password"; ok "the shown password works"
 call /api/admin/tunnels/save '{"name":"T","port":18849,"max_sessions":64,"scheduler":"auto","enabled":true}' > /dev/null
 call /api/admin/relays/save '{"tunnel_id":1,"name":"R","host":"127.0.0.1","port":18849,"enabled":true}' > /dev/null
@@ -37,8 +37,9 @@ grep -q "${sync##*/}" out && fail "the sync address is printed"
 
 mkdir site; head -c 3000000 /dev/urandom > site/file; (cd site && python3 -m http.server 18000 --bind 127.0.0.1 > /dev/null 2>&1) &
 client=$dir/mpx-fleet-linux-$arch
-printf '\n%s\nalice\ncorrect horse\n' "$base" | "$client" install > out || fail "$(cat out)"
-grep -q '127.0.0.1:21001' out || fail "$(cat out)"; ok "client installed and signed in"
+subscription=$(call "/api/admin/users/2/detail" | python3 -c 'import json,sys; print(json.load(sys.stdin)["subscription"])')
+echo "$subscription" | "$client" install > out || fail "$(cat out)"
+grep -q '127.0.0.1:21001' out || fail "$(cat out)"; ok "client installed and subscribed"
 [[ $(ps -o user= -C mpx-fleet) != root ]] || fail "the client is root"
 curl -fsS --max-time 20 -o got http://127.0.0.1:21001/file && cmp got site/file || fail "the file"; ok "a file through the tunnel"
 mpx-fleet port web 1080 > /dev/null; until_ok "another local port" curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:1080/file

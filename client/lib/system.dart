@@ -111,7 +111,7 @@ class Desktop with WindowListener, TrayListener {
   }
 
   void _refresh() {
-    final now = '${fleet.summary}${fleet.on}${fleet.signedIn}';
+    final now = '${fleet.summary}${fleet.on}${fleet.subscribed}';
     if (now == _shown) return;
     _shown = now;
     unawaited(trayManager.setToolTip('$appName\n${fleet.summary}'));
@@ -122,7 +122,7 @@ class Desktop with WindowListener, TrayListener {
         MenuItem(label: fleet.summary, disabled: true),
         MenuItem.separator(),
         MenuItem(label: '打开', onClick: (_) => show()),
-        if (fleet.signedIn.isNotEmpty) MenuItem(label: fleet.on ? '断开' : '连接', onClick: (_) => unawaited(fleet.run(fleet.on ? 'disconnect' : 'connect').catchError((_) {}))),
+        if (fleet.subscribed) MenuItem(label: fleet.on ? '断开' : '连接', onClick: (_) => unawaited(fleet.run(fleet.on ? 'disconnect' : 'connect').catchError((_) {}))),
         MenuItem.separator(),
         MenuItem(label: '退出', onClick: (_) => unawaited(quit())),
       ]));

@@ -94,14 +94,15 @@ o = rows('online'); assert [(r['email'], r['devices'], r['tunnel']) for r in o] 
 assert {r['name']: r for r in rows('tunnel')}['T1']['exit'] == '正常 1.0.0'
 u = rows('user', '&search=two%40')[0]; assert u['online'] == '2 / 3' and u['state'] == '可用' and http('GET', u['api_key'])[1]['tunnels'] == d['tunnels'], u
 assert [u['key'] for u in x['users'] if u['id'] == '3'] == [key]
-drop('online', o[0]['id'])
+s, j = http('POST', A + '/user/save', {'id': 3, 'devices': 0, 'reset': True}, admin); assert s == 200, j
 assert http('GET', u['api_key'])[0] == 404 and app(two)['mpx']['tunnels'][0]['tunnel']['transport_key'] != key and key not in json.dumps(exit())
-ok('the admin sees who is connected, and can sign them out')
+ok('the admin sees who is connected, and can reset a link')
 
 key = app(two)['mpx']['tunnels'][0]['tunnel']['transport_key']
 def changed(sql, status, back):
     php(f"App\\Models\\User::where('id', 3)->update({sql});")
     s = app(two)['mpx']['account']['status'] if status != 'disabled' else http('GET', rows('user', '&search=two%40')[0]['api_key'])[1]['account']['status']
+    assert http('GET', app(login('two@example.com'))['subscribe_url'] + '?flag=mpx')[1]['account']['status'] == status if status != 'disabled' else True
     assert s == status and '3' not in {u['id'] for u in exit()['users']}, (s, status)
     php(f"App\\Models\\User::where('id', 3)->update({back});")
 changed("['expired_at' => 5]", 'expired', "['expired_at' => time() + 86400]")
@@ -127,6 +128,8 @@ d = app(two); assert d['subscribe_url'] and 'mpx' not in d; login('two@example.c
 php("Illuminate\\Support\\Facades\\DB::statement('alter table broken rename to mpx_tunnels');")
 ok('with the plugin broken, accounts still work')
 before = app(two)['mpx']
+own = app(two)['subscribe_url']; s, j = http('GET', own + '?flag=mpx'); assert s == 200 and j == app(two)['mpx'], j
+with urllib.request.urlopen(own) as r: assert r.status == 200 and not r.read().startswith(b'{"api"')  # other clients get their nodes as before
 php("$m = app(App\\Services\\Plugin\\PluginManager::class); $m->disable('mpx_fleet');")
 assert 'mpx' not in app(two) and http('GET', link)[0] == 404
 php("$m = app(App\\Services\\Plugin\\PluginManager::class); $m->uninstall('mpx_fleet'); $m->install('mpx_fleet'); $m->enable('mpx_fleet');")

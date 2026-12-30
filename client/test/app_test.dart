@@ -16,7 +16,7 @@ class FakeCore implements Transport {
   final out = StreamController<String>();
   final commands = <Map<String, dynamic>>[];
   Map<String, dynamic> state = {
-    'version': '1.0.0', 'signed_in': '', 'panel': '', 'info': <String, dynamic>{}, 'connect': false, 'tunnels': <dynamic>[],
+    'version': '1.0.0', 'subscribed': false, 'name': '', 'site': '', 'connect': false, 'tunnels': <dynamic>[],
   };
 
   void change(Map<String, dynamic> more) => out.add(jsonEncode({'state': state = {...state, ...more}}));
@@ -39,12 +39,11 @@ class FakeCore implements Transport {
     commands.add(c);
     void ok([Object? data]) => out.add(jsonEncode({'id': c['id'], 'ok': true, 'data': ?data}));
     switch (c['do']) {
-      case 'login' when c['password'] != 'right':
-        out.add(jsonEncode({'id': c['id'], 'ok': false, 'error': {'code': 'login_failed', 'message': '账号或密码不对'}}));
-      case 'login':
+      case 'subscribe' when !(c['link'] as String).endsWith('/abc'):
+        out.add(jsonEncode({'id': c['id'], 'ok': false, 'error': {'code': 'invalid', 'message': '订阅链接无效或已重置，请重新复制'}}));
+      case 'subscribe':
         change({
-          'signed_in': 'account', 'panel': 'https://panel.example.com',
-          'info': {'name': '示例面板', 'features': ['login', 'link', 'devices', 'password']},
+          'subscribed': true, 'name': '示例面板', 'site': 'panel.example.com',
           'account': {'name': 'alice', 'status': 'active', 'expires_at': 1830000000, 'traffic': {'used': 32212254720, 'limit': 107374182400}, 'device_limit': 3},
           'tunnels': [tunnel('off')],
         });
@@ -58,13 +57,6 @@ class FakeCore implements Transport {
       case 'port':
         change({'tunnels': [tunnel('connected', port: c['port'] as int)]});
         ok();
-      case 'devices':
-        ok({'limit': 3, 'devices': [
-          {'id': 'a', 'name': '我的电脑', 'platform': 'macos', 'version': '1.0.0', 'last_seen': 1790000000, 'current': true},
-          {'id': 'b', 'name': 'Pixel', 'platform': 'android', 'version': '1.0.0', 'last_seen': 1790000000, 'current': false},
-        ]});
-      case 'my_link':
-        ok({'url': 'https://panel.example.com/api/v1/mpx/link/0123456789abcdef'});
       default:
         ok();
     }
@@ -102,14 +94,16 @@ void main() {
     await (FontLoader('MaterialIcons')..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
   });
 
-  testWidgets('from signing in to signing out', (t) async {
+  testWidgets('from the first link to removing it', (t) async {
     t.view
       ..physicalSize = const Size(800, 1520)
       ..devicePixelRatio = 2;
     addTearDown(t.view.reset);
     final copied = <String>[];
+    var clip = 'https://panel.example.com/s/old\n';
     t.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (c) async {
       if (c.method == 'Clipboard.setData') copied.add((c.arguments as Map)['text'] as String);
+      if (c.method == 'Clipboard.getData') return {'text': clip};
       return null;
     });
     final core = FakeCore(), fleet = Fleet(core), background = FakeBackground();
@@ -117,18 +111,17 @@ void main() {
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     core.change({});
     await t.pumpAndSettle();
-    Finder field(String label) => find.byKey(ValueKey(label));
-    await t.enterText(field('面板地址'), 'https://panel.example.com');
-    await t.enterText(field('账号'), ' alice ');
-    await t.enterText(field('密码'), 'wrong');
-    await t.tap(find.text('登录并连接'));
+    await t.tap(find.byTooltip('粘贴'));
     await t.pumpAndSettle();
-    expect(find.text('账号或密码不对'), findsOneWidget);
-    await shot(t, 'login');
-    await t.enterText(field('密码'), 'right');
-    await t.tap(find.text('登录并连接'));
+    await shot(t, 'subscribe');
+    await t.tap(find.text('添加并连接'));
     await t.pumpAndSettle();
-    expect(core.commands[1], containsPair('account', 'alice'));
+    expect(find.text('订阅链接无效或已重置，请重新复制'), findsOneWidget);
+    clip = 'https://panel.example.com/s/abc\n';
+    await t.tap(find.byTooltip('粘贴'));
+    await t.tap(find.text('添加并连接'));
+    await t.pumpAndSettle();
+    expect(core.commands[1], containsPair('link', 'https://panel.example.com/s/abc'));
     expect(find.text('已连接'), findsOneWidget);
     expect(find.text('3/3 条线路 · 38 ms'), findsOneWidget);
     await shot(t, 'home');
@@ -159,32 +152,21 @@ void main() {
     await t.pumpAndSettle();
     expect(background.on, isTrue);
     await shot(t, 'settings');
-    await t.tap(find.text('已登录的设备'));
+    expect(find.text('panel.example.com'), findsOneWidget);
+    await t.tap(find.text('更换订阅链接'));
     await t.pumpAndSettle();
-    expect(find.text('2 / 3 台'), findsOneWidget);
-    await shot(t, 'devices');
-    await t.tap(find.byTooltip('移除'));
+    await t.enterText(find.byType(TextField), 'https://panel.example.com/s/new/abc');
+    await t.tap(find.widgetWithText(FilledButton, '更换'));
     await t.pumpAndSettle();
-    await t.tap(find.widgetWithText(FilledButton, '移除'));
+    expect(core.commands.last, containsPair('link', 'https://panel.example.com/s/new/abc'));
+    await t.tap(find.text('删除订阅'));
     await t.pumpAndSettle();
-    expect(core.commands.map((c) => c['do']), contains('remove_device'));
-    await t.pageBack();
+    await t.tap(find.widgetWithText(FilledButton, '删除'));
     await t.pumpAndSettle();
-    await t.tap(find.text('个人链接'));
+    expect(core.commands.last['do'], 'unsubscribe');
+    core.change({'subscribed': false, 'problem': '订阅链接已失效，请换成新的链接', 'tunnels': <dynamic>[]});
     await t.pumpAndSettle();
-    await t.tap(find.text('复制'));
-    await t.pumpAndSettle();
-    expect(copied.last, endsWith('/link/0123456789abcdef'));
-    await t.tapAt(const Offset(5, 5));
-    await t.pumpAndSettle();
-    await t.tap(find.text('退出登录'));
-    await t.pumpAndSettle();
-    await t.tap(find.widgetWithText(FilledButton, '退出'));
-    await t.pumpAndSettle();
-    expect(core.commands.last['do'], 'logout');
-    core.change({'signed_in': '', 'problem': '登录已失效，请重新登录', 'tunnels': <dynamic>[]});
-    await t.pumpAndSettle();
-    expect(find.text('登录已失效，请重新登录'), findsOneWidget);
+    expect(find.text('订阅链接已失效，请换成新的链接'), findsOneWidget);
     await t.pump(const Duration(seconds: 5));
   });
 }

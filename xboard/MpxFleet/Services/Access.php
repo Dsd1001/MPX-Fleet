@@ -49,7 +49,7 @@ class Access
 
     public function link(User $user): string
     {
-        return $this->url('link/' . $this->linkToken($user, $this->extra([$user->id])[$user->id]));
+        return $this->url('sub/' . $this->linkToken($user, $this->extra([$user->id])[$user->id]));
     }
 
     public function url(string $path): string
@@ -66,11 +66,11 @@ class Access
         return hash_equals($this->linkToken($user, $this->extra([$user->id])[$user->id]), $token) ? $user : null;
     }
 
-    /** Another key for this user, and with $link another link. */
-    public static function rotate(int $user, bool $link): void
+    /** Another key and another link for this user. */
+    public static function reset(int $user): void
     {
         DB::table('mpx_users')->insertOrIgnore(['user_id' => $user]);
-        DB::table('mpx_users')->where('user_id', $user)->update(['key_rotation' => DB::raw('key_rotation + 1')] + ($link ? ['link_rotation' => DB::raw('link_rotation + 1')] : []));
+        DB::table('mpx_users')->where('user_id', $user)->update(['key_rotation' => DB::raw('key_rotation + 1'), 'link_rotation' => DB::raw('link_rotation + 1')]);
     }
 
     // --- users ---
@@ -129,6 +129,7 @@ class Access
         $tunnels = $status === 'active' ? $this->tunnels($user, $extra) : [];
         return [
             'api' => self::API,
+            'name' => (string) admin_setting('app_name', 'Xboard'),
             'revision' => self::revision($tunnels),
             'interval' => 60,
             'account' => [
@@ -140,7 +141,19 @@ class Access
                 'device_limit' => $this->devices($user, $extra),
             ],
             'tunnels' => $tunnels,
+            'downloads' => $this->downloads(),
         ];
+    }
+
+    private function downloads(): array
+    {
+        $items = [];
+        foreach (['windows', 'macos', 'android', 'linux'] as $platform) {
+            if ($url = (string) ($this->config["download_$platform"] ?? '')) {
+                $items[] = ['platform' => $platform, 'version' => (string) ($this->config['download_version'] ?? ''), 'url' => $url, 'sha256' => '', 'notes' => ''];
+            }
+        }
+        return $items;
     }
 
     private function tunnels(User $user, object $extra): array

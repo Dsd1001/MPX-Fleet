@@ -8,10 +8,8 @@ import (
 	"io/fs"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/Dsd1001/mpx-fleet/engine/fleet"
@@ -58,8 +56,8 @@ func serve(ctx context.Context, dir string, device fleet.Device) error {
 			}()
 		}
 	}()
-	if a.Snapshot().SignedIn == "" {
-		fmt.Println("还没有登录，请运行 mpx-fleet login")
+	if !a.Snapshot().Subscribed {
+		fmt.Println("还没有订阅，请运行 mpx-fleet sub 订阅链接")
 	}
 	a.Run(ctx)
 	return nil
@@ -102,27 +100,28 @@ func control(dir, command string, args []string) error {
 	switch command {
 	case "status":
 		return status(dir)
-	case "login", "link":
+	case "sub":
 		if err := do(fleet.Command{Do: "state"}); err != nil {
-			return err // before asking for a password
+			return err // before asking for the link
 		}
-		c := fleet.Command{Do: command}
-		if command == "link" {
-			c.Link = arg(0, "个人链接：")
-		} else {
-			c.Panel, c.Account = arg(0, "面板地址："), arg(1, "账号：")
-			c.Password = askPassword()
-		}
-		if err := do(c); err != nil {
+		if err := do(fleet.Command{Do: "subscribe", Link: arg(0, "订阅链接：")}); err != nil {
 			return err
 		}
 		return connected(dir)
+	case "update":
+		if err := do(fleet.Command{Do: "refresh"}); err != nil {
+			return err
+		}
+		return status(dir)
 	case "connect":
 		if err := do(fleet.Command{Do: "connect"}); err != nil {
 			return err
 		}
 		return connected(dir)
-	case "disconnect", "logout", "refresh":
+	case "disconnect", "remove":
+		if command == "remove" {
+			command = "unsubscribe"
+		}
 		if err := do(fleet.Command{Do: command}); err != nil {
 			return err
 		}
@@ -189,14 +188,14 @@ func status(dir string) error {
 	if err := send(dir, fleet.Command{Do: "state"}, &s); err != nil {
 		return err
 	}
-	if s.SignedIn == "" {
+	if !s.Subscribed {
 		if s.Problem != "" {
 			fmt.Println(s.Problem)
 		}
-		fmt.Println("还没有登录。请运行 mpx-fleet login 或 mpx-fleet link")
+		fmt.Println("还没有订阅。请运行 mpx-fleet sub 订阅链接")
 		return nil
 	}
-	fmt.Printf("面板：%s（%s）\n", s.Info.Name, s.Panel)
+	fmt.Printf("面板：%s（%s）\n", s.Name, s.Site)
 	if a := s.Account; a != nil {
 		line := "账号：" + a.Name
 		if a.Traffic.Limit > 0 {
@@ -236,7 +235,7 @@ func status(dir string) error {
 		}
 	}
 	if s.Update != nil {
-		fmt.Printf("\n有新版本 %s：%s\n下载后运行 sudo ./文件名 install 就会更新，登录不变。\n", s.Update.Version, s.Update.URL)
+		fmt.Printf("\n有新版本 %s：%s\n下载后运行 sudo ./文件名 install 就会更新，订阅不变。\n", s.Update.Version, s.Update.URL)
 	}
 	return nil
 }
@@ -253,18 +252,4 @@ func size(n int64) string {
 		return fmt.Sprintf("%d B", n)
 	}
 	return fmt.Sprintf("%.1f %s", v, unit)
-}
-
-func askPassword() string {
-	stty := func(mode string) bool {
-		c := exec.Command("stty", mode)
-		c.Stdin = os.Stdin
-		return c.Run() == nil
-	}
-	if stty("-echo") {
-		defer func() { stty("echo"); fmt.Println() }()
-	}
-	fmt.Print("密码：")
-	line, _ := stdin.ReadString('\n')
-	return strings.TrimRight(line, "\r\n")
 }

@@ -1,10 +1,9 @@
-// Package fleet is a device of MPX Fleet: it signs in to a panel, keeps its
-// configuration up to date and runs one tunnel for each item in it. The panel
-// may be MPX Provision or Xboard; both have the interface in api/README.md.
+// Package fleet is a device of MPX Fleet: it has a subscription, asks for it
+// again and again, and runs one tunnel for each item in it. The panel behind
+// it may be MPX Provision or Xboard; both answer as in api/README.md.
 package fleet
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,17 +17,9 @@ import (
 )
 
 const (
-	apiPath     = "/api/v1/mpx/"
 	apiVersion  = 1
 	maxResponse = 4 << 20
 )
-
-type Info struct {
-	API      int      `json:"api"`
-	Name     string   `json:"name"`
-	Edition  string   `json:"edition"`
-	Features []string `json:"features"`
-}
 
 type Account struct {
 	Name      string `json:"name"`
@@ -44,10 +35,13 @@ type Account struct {
 
 type Config struct {
 	API      int               `json:"api"`
+	Name     string            `json:"name"` // of the panel
 	Revision string            `json:"revision"`
 	Interval int               `json:"interval"`
 	Account  Account           `json:"account"`
 	Tunnels  []json.RawMessage `json:"tunnels"`
+
+	Downloads []Download `json:"downloads,omitempty"`
 }
 
 type Download struct {
@@ -79,29 +73,16 @@ func code(err error) string {
 
 var httpClient = &http.Client{Timeout: 20 * time.Second}
 
-// call sends in (nothing: GET) and reads the answer into out. It returns the
-// address the answer came from, which differs after a redirect.
-func call(ctx context.Context, address, token string, in, out any) (*url.URL, error) {
-	method, body := http.MethodGet, io.Reader(nil)
-	if in != nil {
-		data, err := json.Marshal(in)
-		if err != nil {
-			return nil, err
-		}
-		method, body = http.MethodPost, bytes.NewReader(data)
-	}
-	r, err := http.NewRequestWithContext(ctx, method, address, body)
+var errGone = &Error{"not_found", "订阅链接已失效，请换成新的链接"}
+
+// fetch asks for the subscription once.
+func fetch(ctx context.Context, link string) (*Config, error) {
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
 	if err != nil {
-		return nil, invalid("面板地址不对")
+		return nil, invalid("订阅链接不对")
 	}
 	r.Header.Set("Accept", "application/json")
 	r.Header.Set("User-Agent", "mpx-fleet")
-	if in != nil {
-		r.Header.Set("Content-Type", "application/json")
-	}
-	if token != "" {
-		r.Header.Set("Authorization", "Bearer "+token)
-	}
 	resp, err := httpClient.Do(r)
 	if err != nil {
 		return nil, errors.New("连不上面板：" + reason(err))
@@ -113,20 +94,32 @@ func call(ctx context.Context, address, token string, in, out any) (*url.URL, er
 	}
 	if resp.StatusCode != http.StatusOK {
 		var answer struct {
-			Error Error `json:"error"`
+			Error   json.RawMessage `json:"error"`
+			Message string          `json:"message"`
 		}
-		if json.Unmarshal(data, &answer) == nil && answer.Error.Code != "" {
-			return nil, &answer.Error
+		var e Error
+		json.Unmarshal(data, &answer)
+		json.Unmarshal(answer.Error, &e)
+		// Xboard has its own words for a link that nobody has.
+		if e.Code == "not_found" || resp.StatusCode == http.StatusForbidden && answer.Message == "token is error" {
+			return nil, errGone
+		}
+		if e.Code != "" {
+			return nil, &e
 		}
 		return nil, fmt.Errorf("面板返回 HTTP %d", resp.StatusCode)
 	}
-	if json.Unmarshal(data, out) != nil {
-		return nil, errors.New("这个地址不是 MPX 面板")
+	var c Config
+	if json.Unmarshal(data, &c) != nil || c.API == 0 {
+		return nil, errors.New("这个链接里没有 MPX 隧道。如果是 Xboard 的订阅，请管理员先启用 MPX Fleet 插件")
 	}
-	return resp.Request.URL, nil
+	if c.API != apiVersion {
+		return nil, errors.New("面板的版本和这个客户端不配套，请更新客户端")
+	}
+	return &c, nil
 }
 
-// reason leaves the address out: it may be a personal link.
+// reason leaves the address out: whoever has the link can use it.
 func reason(err error) string {
 	var u *url.Error
 	if errors.As(err, &u) {
@@ -142,41 +135,28 @@ func reason(err error) string {
 	return err.Error()
 }
 
-// findPanel asks the address someone typed for its /info, and returns the
-// address to use from now on.
-func findPanel(ctx context.Context, typed string) (string, Info, error) {
-	typed = strings.TrimSpace(typed)
-	bare := !strings.Contains(typed, "://")
-	if bare {
-		typed = "https://" + typed
+// readLink makes the address to ask from what someone pasted. The flag tells
+// Xboard, whose subscription serves other clients too, what is wanted.
+func readLink(pasted string) (string, error) {
+	pasted = strings.TrimSpace(pasted)
+	if !strings.Contains(pasted, "://") {
+		pasted = "https://" + pasted
 	}
-	u, err := url.Parse(typed)
-	if err != nil || u.Host == "" || u.Scheme != "https" && u.Scheme != "http" {
-		return "", Info{}, invalid("面板地址不对，例如 https://panel.example.com")
+	u, err := url.Parse(pasted)
+	if err != nil || u.Host == "" || u.Scheme != "https" && u.Scheme != "http" || strings.Trim(u.Path, "/") == "" {
+		return "", invalid("这不是订阅链接。请在面板里复制完整的链接，以 https:// 开头")
 	}
-	path, _, _ := strings.Cut(u.Path+"/", apiPath)
-	u = &url.URL{Scheme: u.Scheme, Host: u.Host, Path: strings.TrimSuffix(strings.TrimRight(path, "/"), "/admin")}
-	var info Info
-	at, err := call(ctx, u.String()+apiPath+"info", "", nil, &info)
-	if err != nil && bare && net.ParseIP(u.Hostname()) != nil {
-		// No certificate exists for most plain addresses. A name must not
-		// fall back like this: someone in between could ask for it.
-		u.Scheme = "http"
-		if again, e := call(ctx, u.String()+apiPath+"info", "", nil, &info); e == nil {
-			at, err = again, nil
-		}
-	}
+	q := u.Query()
+	q.Set("flag", "mpx")
+	u.RawQuery, u.Fragment = q.Encode(), ""
+	return u.String(), nil
+}
+
+// site is the part of a link that may be shown.
+func site(link string) string {
+	u, err := url.Parse(link)
 	if err != nil {
-		if code(err) == "not_found" {
-			err = errors.New("这个地址不是 MPX 面板")
-		}
-		return "", info, err
+		return ""
 	}
-	if info.API == 0 {
-		return "", info, errors.New("这个地址不是 MPX 面板")
-	}
-	if info.API != apiVersion {
-		return "", info, errors.New("面板的版本和这个客户端不配套，请更新客户端")
-	}
-	return strings.TrimSuffix(at.String(), apiPath+"info"), info, nil
+	return u.Host
 }

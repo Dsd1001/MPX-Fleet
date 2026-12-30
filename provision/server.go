@@ -177,8 +177,7 @@ type account struct {
 	id, group, expires, traffic, devices, up, down, rotation int64
 	name, link, groupName                                    string
 	admin, disabled                                          bool
-	session                                                  int64  // the session used, 0 for a link
-	device                                                   string // of that session
+	session                                                  int64 // the one of the web page
 }
 
 const accountColumns = `u.id, COALESCE(u.group_id,0), u.expires_at, u.traffic_limit, u.device_limit, u.up, u.down, u.key_rotation, u.name, u.link, COALESCE(g.name,''), u.admin, u.disabled`
@@ -210,10 +209,10 @@ func (v *server) signedIn(r *http.Request) (*account, error) {
 	}
 	a := &account{}
 	var seen int64
-	err := v.QueryRow(`SELECT `+accountColumns+`, s.id, s.device, s.last_seen FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN groups g ON g.id=u.group_id WHERE s.token=?`,
-		hashToken(token)).Scan(append(a.fields(), &a.session, &a.device, &seen)...)
+	err := v.QueryRow(`SELECT `+accountColumns+`, s.id, s.last_seen FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN groups g ON g.id=u.group_id WHERE s.token=?`,
+		hashToken(token)).Scan(append(a.fields(), &a.session, &seen)...)
 	now := time.Now().Unix()
-	if errors.Is(err, sql.ErrNoRows) || err == nil && a.device == "" && now-seen > webSession {
+	if errors.Is(err, sql.ErrNoRows) || err == nil && now-seen > webSession {
 		return nil, errUnauthorized
 	}
 	if err != nil {

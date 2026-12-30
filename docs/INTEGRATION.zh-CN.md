@@ -4,8 +4,8 @@
 
 | 程序 | 做什么 | 适合 |
 |---|---|---|
-| `mpx-client` | 运行**一条**隧道。配置由你提供 | 已经有自己的登录和界面 |
-| `mpx-fleet` | 登录、取配置、自动更新、运行**全部**隧道 | 只想加一个界面 |
+| `mpx-client` | 运行**一条**隧道。配置由你提供 | 想自己处理订阅和界面 |
+| `mpx-fleet` | 同步订阅、自动更新、运行**全部**隧道 | 只想加一个界面 |
 
 两个都是独立的程序，由你的客户端作为子进程启动，用标准输入和输出通信，每行一个 JSON。它们不修改系统网络，不需要管理员权限。
 
@@ -22,13 +22,13 @@ iOS 不允许启动子进程，没有提供。需要的话可以直接用 Go 包
 
 ## 取得配置
 
-两种面板的[接口](../api/README.md)相同：
+用户只要给你一条订阅链接。两种面板的[接口](../api/README.md)相同，Xboard 平时用的订阅链接也可以：
 
-1. `POST <面板>/api/v1/mpx/login`，带上 `device`，得到令牌。
-2. `GET <面板>/api/v1/mpx/config`，得到 `tunnels`。
-3. `tunnels` 里的**每一项原样**交给一个 `mpx-client run`。
+1. 给链接加上参数 `flag=mpx`，用 `GET` 请求，得到 `tunnels`。
+2. `tunnels` 里的**每一项原样**交给一个 `mpx-client run`。
+3. 每 60 秒重新取一次，`revision` 变了就更新引擎。
 
-也可以只用个人链接：它返回同样的内容。
+已经登录 Xboard 的客户端可以直接用 `getSubscribe` 回复里的 `mpx`，内容相同。
 
 ## mpx-client
 
@@ -90,35 +90,29 @@ mpx-client version
 ## mpx-fleet agent
 
 ```
-mpx-fleet agent --state <文件夹> --name <设备名称> --platform <windows|macos|android|linux> --app-version <你的版本号>
+mpx-fleet agent --state <文件夹> --platform <windows|macos|android|linux> --app-version <你的版本号>
 ```
 
-`--state` 要用只有你的 App 能读的文件夹，里面有登录令牌和密钥。标准输入关闭时它会断开隧道并退出，所以不会留下孤儿进程。
+`--state` 要用只有你的 App 能读的文件夹，里面有订阅链接和密钥。标准输入关闭时它会断开隧道并退出，所以不会留下孤儿进程。
 
 每个命令一行，`id` 由你决定，回复里会带回来：
 
 ```json
-{"id": 1, "do": "login", "panel": "https://panel.example.com", "account": "alice", "password": "…"}
+{"id": 1, "do": "subscribe", "link": "https://panel.example.com/s/…"}
 {"id": 1, "ok": true}
 {"id": 2, "do": "connect"}
-{"id": 2, "ok": false, "error": {"code": "invalid", "message": "请先登录"}}
+{"id": 2, "ok": false, "error": {"code": "invalid", "message": "请先添加订阅"}}
 ```
 
 | 命令 | 参数 | 说明 |
 |---|---|---|
-| `login` | `panel` `account` `password` | 登录。不带协议的地址使用 HTTPS |
-| `register` | 同上，加 `invite` | 用邀请码注册并登录 |
-| `link` | `link` | 用个人链接登录 |
-| `logout` | | |
+| `subscribe` | `link` | 添加或更换订阅。不带协议的链接使用 HTTPS，`flag=mpx` 会自动加上 |
+| `unsubscribe` | | 断开并删除订阅 |
 | `connect` `disconnect` | | 会记住，下次启动时自动恢复 |
-| `refresh` | | 马上取一次配置 |
+| `refresh` | | 马上同步一次。平时会自动同步 |
 | `port` | `tunnel` `route` `port` | 换本地端口，0 是恢复 |
-| `devices` `remove_device` | `device` | 设备列表和移除 |
-| `my_link` `reset_link` | | 个人链接 |
-| `password` | `password` `new` | 修改密码 |
-| `info` | `panel` | 检查面板地址 |
 
-`message` 可以直接显示给用户。`code` 是接口的错误码，或 `invalid`（填写有误）、`failed`（例如连不上面板）。
+`message` 可以直接显示给用户。`code` 是接口的错误码，或 `invalid`（填写有误）、`failed`（例如连不上面板，或链接里没有 MPX 隧道）。
 
 另外有两种主动输出的行：
 
@@ -128,12 +122,12 @@ mpx-fleet agent --state <文件夹> --name <设备名称> --platform <windows|ma
 ```jsonc
 {"state": {
   "version": "1.0.0", "engine": "1.0.0",
-  "signed_in": "account",            // 空的是没有登录；link 是用个人链接
-  "panel": "https://panel.example.com",
-  "info": {"name": "示例面板", "edition": "provision", "features": ["login", "devices"]},
+  "subscribed": true,                // 有没有订阅
+  "name": "示例面板",
+  "site": "panel.example.com",       // 只有域名，不含链接
   "account": {"name": "alice", "status": "active", "expires_at": 0, "traffic": {"used": 1, "limit": 0}},
   "notice": "",                      // 账号为什么不能用，例如「流量已用完」
-  "problem": "",                     // 连不上面板，或登录已失效
+  "problem": "",                     // 连不上面板，或订阅链接已失效
   "connect": true,                   // 用户想要连接
   "tunnels": [{
     "id": "1", "name": "香港",

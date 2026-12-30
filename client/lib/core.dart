@@ -142,12 +142,10 @@ class Fleet extends ChangeNotifier {
   int _sent = 0, _received = 0;
   DateTime? _measured;
 
-  String get signedIn => _state['signed_in'] as String? ?? '';
+  bool get subscribed => _state['subscribed'] == true;
   String get version => _state['version'] as String? ?? '';
-  String get panel => _state['panel'] as String? ?? '';
-  String get panelName => _info['name'] as String? ?? '';
-  Map<String, dynamic> get _info => _state['info'] as Map<String, dynamic>? ?? const {};
-  bool has(String feature) => (_info['features'] as List?)?.contains(feature) ?? false;
+  String get panelName => _state['name'] as String? ?? '';
+  String get site => _state['site'] as String? ?? '';
   Map<String, dynamic>? get account => _state['account'] as Map<String, dynamic>?;
   String get notice => _state['notice'] as String? ?? '';
   String get problem => _state['problem'] as String? ?? '';
@@ -158,7 +156,7 @@ class Fleet extends ChangeNotifier {
 
   /// One line for the tray and the big button.
   String get summary {
-    if (signedIn.isEmpty) return '未登录';
+    if (!subscribed) return '还没有订阅';
     if (notice.isNotEmpty) return notice;
     if (!on) return '未连接';
     if (connected) return '已连接';

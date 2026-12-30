@@ -29,6 +29,7 @@ The exit, its install script, the [API](api/README.md) for devices and the clien
 
 - **A key for each user.** Disabling, expiry, a used-up quota or another group take effect at the exit within about ten seconds, for that user only.
 - **Permissions are enforced at the exit.** Users reach only the landings of their group and never see the real addresses.
+- **One subscription link.** Clients need no account: paste the link and tunnels and landings are kept in sync. With Xboard it is the subscription link users have already.
 - **Changed in one place.** Exits and clients follow the panel by themselves, and go on with their last configuration while it cannot be reached.
 - **No change to the system's network.** The client only opens ports on `127.0.0.1`.
 
@@ -41,7 +42,7 @@ curl -fsSLO https://github.com/Dsd1001/mpx-fleet/releases/latest/download/instal
 bash install-provision.sh
 ```
 
-Open `https://your-domain/admin/`, create a tunnel, its relays, landings and users, then run the command shown next to the tunnel on the server that becomes the exit. Install a client from the [releases](https://github.com/Dsd1001/mpx-fleet/releases/latest) and sign in.
+Open `https://your-domain/admin/`, create a tunnel, its relays, landings and users, then run the command shown next to the tunnel on the server that becomes the exit. Install a client from the [releases](https://github.com/Dsd1001/mpx-fleet/releases/latest) and paste the subscription link of a user, which the user finds on `https://your-domain/`.
 
 Relays need no software of this project: any TCP forwarding to the port of the exit will do.
 
@@ -49,7 +50,7 @@ Relays need no software of this project: any TCP forwarding to the port of the e
 
 - Serve the panel over HTTPS. Exits and clients fetch keys from it.
 - Tunnels are encrypted with AES-256-GCM; relays cannot read them. Between the exit and a landing the original protocol is used as it is.
-- The *sync address* gives access to the keys of all users and belongs on the exit only. A *personal link* is as good as a password.
+- The *sync address* gives access to the keys of all users and belongs on the exit only. A *subscription link* is as good as a password.
 - MPX is a protocol of its own and has not been audited by a third party.
 
 ## Development

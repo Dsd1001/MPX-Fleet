@@ -19,8 +19,9 @@ for _ in range(50):
     except ValueError: break
     except OSError: time.sleep(.1)
 name, password = [l.split("=")[1].strip() for l in open(work + "/admin")]
-token = call("/api/v1/mpx/login", {"account": name, "password": password})["token"]
+token = call("/api/portal/login", {"account": name, "password": password})["token"]
 A = lambda path, data=None: call("/api/admin/" + path, data, token)
+find = lambda: [u["id"] for u in A("users?q=alice")["items"]][0]
 alice = {"name": "alice", "group_id": 1, "device_limit": 3, "admin": False, "disabled": False, "traffic_limit": 0, "expires_at": 0, "note": ""}
 if action == "setup":
     p = int(base.rsplit(":", 1)[1])
@@ -30,11 +31,13 @@ if action == "setup":
     for i, (n, g) in enumerate([("mine", 1), ("other", 2)]):
         A("landings/save", {"tunnel_id": 1, "name": n, "address": f"127.0.0.1:{p + 4 + i}", "local_port": p + 2 + i, "enabled": True, "groups": [g]})
     A("users/save", {**alice, "password": "correct horse"})
-    json.dump({"url": base, "account": "alice", "password": "correct horse", "group": "默认组", "device_limit": 3, "sync": A("tunnels")[0]["sync"], "relay": f"127.0.0.1:{p + 1}",
+    json.dump({"url": base, "subscriptions": [A(f"users/{find()}/detail")["subscription"]], "group": "默认组", "device_limit": 3, "sync": A("tunnels")[0]["sync"], "relay": f"127.0.0.1:{p + 1}",
         "landings": {"mine": {"name": "mine", "port": p + 2, "target": f"127.0.0.1:{p + 4}"}, "other": {"name": "other", "port": p + 3, "target": f"127.0.0.1:{p + 5}"}},
         "admin": f"python3 {work}/admin.py {work} {base}", "counts": True, "exit": work + "/mpx-exit", "client": work + "/mpx-client", "fleet": work + "/mpx-fleet"}, open(work + "/fixture.json", "w"))
+elif action == "reset":
+    print(json.dumps([A("users/reset-link", {"id": find()})["subscription"]]))
 else:
-    alice["id"] = [u["id"] for u in A("users?q=alice")["items"]][0]
+    alice["id"] = find()
     A("users/save", {**alice, "disabled": action == "disable", "group_id": 2 if action == "move" else 1})
 P
 python3 "$work/admin.py" "$work" "http://127.0.0.1:$port" setup

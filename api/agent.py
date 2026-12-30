@@ -1,6 +1,6 @@
 """The agent (mpx-fleet) against a panel, with the exit running.
 Usage: agent.py <fixture.json>, the one of conformance.py. "fleet" is the program."""
-import json, os, queue, shlex, socket, subprocess, sys, tempfile, threading, time
+import json, os, queue, re, shlex, socket, subprocess, sys, tempfile, threading, time
 
 f = json.load(open(sys.argv[1]))
 mine, other = f["landings"]["mine"], f["landings"]["other"]
@@ -17,7 +17,7 @@ def until(check, seconds=20):
         except (OSError, KeyError, IndexError): pass
         time.sleep(.1)
     return False
-def admin(action): subprocess.run(shlex.split(f["admin"]) + [action], check=True, stdout=subprocess.DEVNULL)
+def admin(action): return subprocess.run(shlex.split(f["admin"]) + [action], check=True, stdout=subprocess.PIPE, text=True).stdout
 
 def echo(target):
     host, port = target.rsplit(":", 1)
@@ -55,11 +55,12 @@ for x in (mine, other): echo(x["target"])
 work = tempfile.mkdtemp()
 exit = subprocess.Popen([f["exit"], "run"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, env={**os.environ, "STATE_DIRECTORY": work + "/e"})
 os.mkdir(work + "/e"); exit.stdin.write(json.dumps({"sync": f["sync"]}).encode()); exit.stdin.close()
-login = {"panel": f["url"], "account": f["account"], "password": f["password"]}
-a = Agent(work + "/a", "--name", "First")
+links = f["subscriptions"] = json.loads(admin("reset"))
+a = Agent(work + "/a")
 try:
-    r = a.do("login", **{**login, "password": "wrong"}); ok("wrong password", r["error"]["code"] == "login_failed", r)
-    r = a.do("login", **login); ok("login", r["ok"], r)
+    for bad in ("", f["url"], f["url"] + "/api/v1/mpx/sub/" + "0" * 48): r = a.do("subscribe", link=bad); ok("not a subscription", r["error"]["code"] == "invalid", r)
+    r = a.do("connect"); ok("nothing to connect yet", r["error"]["code"] == "invalid", r)
+    r = a.do("subscribe", link=links[0]); ok("subscribe", r["ok"] and a.do("state")["data"]["subscribed"], r)
     ok("connect", a.do("connect")["ok"])
     ok("data flows", until(lambda: flows(mine["port"])))
     ok("shown as connected", until(lambda: a.state["tunnels"][0]["state"] == "connected" and a.state["tunnels"][0]["entries"][0]["received"] >= 5), a.state)
@@ -67,17 +68,15 @@ try:
     ok("own port", r["ok"] and until(lambda: flows(mine["port"] + 100)), r)
     a.do("port", tunnel=a.state["tunnels"][0]["id"], route=a.state["tunnels"][0]["entries"][0]["route"], port=0)
     ok("the port of the panel again", until(lambda: flows(mine["port"])))
-    b = Agent(work + "/b", "--name", "Second"); ok("a second device", b.do("login", **login)["ok"])
     mode = lambda p: os.stat(p).st_mode & 0o777
-    ok("the account is private", mode(work + "/a/state.json") == 0o600)
-    r = a.do("devices")["data"]["devices"]; ok("device list", {d["name"] for d in r} >= {"First", "Second"}, r)
-    ok("second device resets the link", b.do("reset_link")["ok"])
-    ok("the first one gets the new key by itself", until(lambda: flows(mine["port"]) and any("密钥" in x for x in a.log), 40), a.log)
-    r = a.do("remove_device", device=next(d["id"] for d in r if d["name"] == "Second")); ok("remove it", r["ok"], r)
-    b.do("refresh"); ok("it is signed out", until(lambda: b.state["signed_in"] == "" and b.state["problem"]), b.state); ok("and ends with its client", b.close() == 0)
-    ok("the first one goes on", until(lambda: flows(mine["port"]), 40), a.log)
-    link = a.do("my_link")["data"]["url"]
-    c = Agent(work + "/c"); r = c.do("link", link=link); ok("personal link", r["ok"] and c.do("state")["data"]["signed_in"] == "link", r); c.close()
+    ok("the subscription is private", mode(work + "/a/state.json") == 0o600)
+    seen = json.dumps(a.state)
+    for n, link in enumerate(links):
+        b = Agent(work + f"/b{n}"); r = b.do("subscribe", link=" " + link + "\n"); s = b.do("state")["data"]
+        ok(f"link {n + 1} on another device", r["ok"] and s["name"] and [t["id"] for t in s["tunnels"]] == [t["id"] for t in a.state["tunnels"]], r)
+        ok("ends with its client", b.close() == 0)
+    links = json.loads(admin("reset")); ok("a reset ends the old link by itself", until(lambda: not a.state["subscribed"] and a.state["problem"], 40), a.state)
+    ok("the new link", a.do("subscribe", link=links[-1])["ok"] and a.do("connect")["ok"] and until(lambda: flows(mine["port"]), 40), a.log)
     admin("disable"); a.do("refresh"); ok("disabled account", until(lambda: a.state["notice"] and a.state["tunnels"] == []), a.state)
     try: open_ = flows(mine["port"])
     except OSError: open_ = False
@@ -85,10 +84,10 @@ try:
     admin("enable"); a.do("refresh"); ok("enabled again", until(lambda: flows(mine["port"]), 40), a.log)
     admin("move"); a.do("refresh"); ok("another group", until(lambda: flows(other["port"]), 40), a.state)
     admin("back"); a.do("refresh"); ok("and back", until(lambda: flows(mine["port"]), 40), a.state)
-    a.close(); a = Agent(work + "/a", "--name", "First")
+    a.close(); a = Agent(work + "/a")
     ok("connected again after a restart", until(lambda: flows(mine["port"])), a.log)
-    secret = link.rsplit("/", 1)[1]; ok("no secret in the log", secret not in "\n".join(a.log))
-    ok("logout", a.do("logout")["ok"] and until(lambda: a.state["signed_in"] == ""))
+    ok("no link in the log or the state", not any(re.search("[0-9A-Za-z]{32,}", l)[0] in "\n".join(a.log) + seen + json.dumps(a.state) for l in links + f["subscriptions"]))
+    ok("unsubscribe", a.do("unsubscribe")["ok"] and until(lambda: not a.state["subscribed"]))
     print(f"\n{passed} checks passed")
 finally:
     exit.terminate(); a.p.kill()

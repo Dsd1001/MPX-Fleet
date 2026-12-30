@@ -46,8 +46,8 @@ class FleetApp extends StatelessWidget {
           listenable: fleet,
           builder: (context, _) => !fleet.ready
               ? Scaffold(body: Center(child: fleet.logs.isEmpty ? const CircularProgressIndicator() : Padding(padding: const EdgeInsets.all(24), child: Text(fleet.logs.last))))
-              : fleet.signedIn.isEmpty
-                  ? LoginPage(fleet: fleet)
+              : !fleet.subscribed
+                  ? SubscribePage(fleet: fleet)
                   : HomePage(fleet: fleet, background: background),
         ),
       );
@@ -130,26 +130,26 @@ class Note extends StatelessWidget {
       );
 }
 
-// --- signing in ---
+// --- the subscription ---
 
-class LoginPage extends StatefulWidget {
-  const LoginPage({super.key, required this.fleet});
+class SubscribePage extends StatefulWidget {
+  const SubscribePage({super.key, required this.fleet, this.change = false});
   final Fleet fleet;
+
+  /// There is one already, which another link takes the place of.
+  final bool change;
   @override
-  State<LoginPage> createState() => _LoginPageState();
+  State<SubscribePage> createState() => _SubscribePageState();
 }
 
-class _LoginPageState extends State<LoginPage> {
-  late final _panel = TextEditingController(text: widget.fleet.panel);
-  final _account = TextEditingController(), _password = TextEditingController(), _invite = TextEditingController(), _link = TextEditingController();
-  bool _byLink = false, _new = false, _busy = false, _hidden = true;
+class _SubscribePageState extends State<SubscribePage> {
+  final _link = TextEditingController();
+  bool _busy = false;
   String _error = '';
 
   @override
   void dispose() {
-    for (final c in [_panel, _account, _password, _invite, _link]) {
-      c.dispose();
-    }
+    _link.dispose();
     super.dispose();
   }
 
@@ -160,9 +160,13 @@ class _LoginPageState extends State<LoginPage> {
       _error = '';
     });
     try {
-      await widget.fleet.run(_byLink ? 'link' : _new ? 'register' : 'login', _byLink ? {'link': _link.text} : {'panel': _panel.text, 'account': _account.text.trim(), 'password': _password.text, if (_new) 'invite': _invite.text.trim()});
-      TextInput.finishAutofillContext();
-      await widget.fleet.run('connect');
+      await widget.fleet.run('subscribe', {'link': _link.text});
+      if (!widget.change) {
+        await widget.fleet.run('connect');
+      } else if (mounted) {
+        say(context, '已更换');
+        Navigator.pop(context);
+      }
     } on CoreError catch (e) {
       if (mounted) setState(() => _error = e.message);
     } finally {
@@ -170,65 +174,39 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
-  Widget _field(TextEditingController c, String label, {String? hint, bool secret = false, List<String>? autofill, TextInputType? type, bool last = false}) => Padding(
-        padding: const EdgeInsets.only(bottom: 14),
-        child: TextField(
-          key: ValueKey(label),
-          controller: c,
-          enabled: !_busy,
-          obscureText: secret && _hidden,
-          autocorrect: false,
-          enableSuggestions: false,
-          autofillHints: autofill,
-          keyboardType: type,
-          textInputAction: last ? TextInputAction.go : TextInputAction.next,
-          onSubmitted: last ? (_) => _go() : null,
-          decoration: InputDecoration(labelText: label, hintText: hint, suffixIcon: secret ? IconButton(tooltip: _hidden ? '显示' : '隐藏', icon: Icon(_hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined), onPressed: () => setState(() => _hidden = !_hidden)) : null),
-        ),
-      );
+  Future<void> _paste() async {
+    final text = (await Clipboard.getData(Clipboard.kTextPlain))?.text?.trim() ?? '';
+    if (!mounted) return;
+    if (text.isEmpty) return say(context, '还没有复制链接');
+    _link.text = text;
+  }
 
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context);
-    return Page(children: [
-      const SizedBox(height: 36),
-      Icon(Icons.hub_outlined, size: 52, color: t.colorScheme.primary),
-      const SizedBox(height: 10),
-      Text(appName, textAlign: TextAlign.center, style: t.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
-      const SizedBox(height: 28),
-      SegmentedButton<bool>(
-        showSelectedIcon: false,
-        segments: const [ButtonSegment(value: false, label: Text('账号登录')), ButtonSegment(value: true, label: Text('个人链接'))],
-        selected: {_byLink},
-        onSelectionChanged: _busy ? null : (s) => setState(() {
-              _byLink = s.first;
-              _error = '';
-            }),
-      ),
-      const SizedBox(height: 20),
-      if (widget.fleet.problem.isNotEmpty && _error.isEmpty) Note(widget.fleet.problem),
+    return Page(title: widget.change ? '更换订阅' : null, children: [
+      if (!widget.change) ...[
+        const SizedBox(height: 56),
+        Icon(Icons.hub_outlined, size: 52, color: t.colorScheme.primary),
+        const SizedBox(height: 10),
+        Text(appName, textAlign: TextAlign.center, style: t.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+        const SizedBox(height: 28),
+      ],
+      const SizedBox(height: 8),
+      if (!widget.change && widget.fleet.problem.isNotEmpty && _error.isEmpty) Note(widget.fleet.problem),
       if (_error.isNotEmpty) Note(_error, color: t.colorScheme.error, icon: Icons.error_outline),
-      if (_byLink) ...[
-        _field(_link, '个人链接', hint: 'https://…/api/v1/mpx/link/…', type: TextInputType.url, last: true),
-        const Padding(padding: EdgeInsets.only(bottom: 14), child: Text('在面板网页的个人中心复制，或向管理员索取。它等同于密码，不要发给别人。')),
-      ] else
-        AutofillGroup(
-          child: Column(children: [
-            _field(_panel, '面板地址', hint: 'https://panel.example.com', type: TextInputType.url),
-            _field(_account, '账号', hint: 'Xboard 面板请填邮箱', autofill: const [AutofillHints.username]),
-            _field(_password, _new ? '设置密码（至少 8 位）' : '密码', secret: true, autofill: [_new ? AutofillHints.newPassword : AutofillHints.password], last: !_new),
-            if (_new) _field(_invite, '邀请码', last: true),
-          ]),
-        ),
-      FilledButton(onPressed: _busy ? null : _go, child: _busy ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2)) : Text(_new && !_byLink ? '注册并连接' : '登录并连接')),
-      if (!_byLink)
-        TextButton(
-          onPressed: _busy ? null : () => setState(() {
-                _new = !_new;
-                _error = '';
-              }),
-          child: Text(_new ? '已有账号，直接登录' : '有邀请码？注册新账号'),
-        ),
+      TextField(
+        controller: _link,
+        enabled: !_busy,
+        autocorrect: false,
+        enableSuggestions: false,
+        keyboardType: TextInputType.url,
+        textInputAction: TextInputAction.go,
+        onSubmitted: (_) => _go(),
+        decoration: InputDecoration(labelText: '订阅链接', hintText: 'https://…', suffixIcon: IconButton(tooltip: '粘贴', icon: const Icon(Icons.content_paste), onPressed: _busy ? null : _paste)),
+      ),
+      const Padding(padding: EdgeInsets.fromLTRB(4, 10, 4, 18), child: Text('在面板网页里复制，或向管理员索取。隧道和落地会自动同步。')),
+      FilledButton(onPressed: _busy ? null : _go, child: _busy ? const SizedBox.square(dimension: 20, child: CircularProgressIndicator(strokeWidth: 2)) : Text(widget.change ? '更换' : '添加并连接')),
     ]);
   }
 }
@@ -247,7 +225,7 @@ class HomePage extends StatelessWidget {
     return Page(
       title: fleet.panelName,
       actions: [
-        IconButton(tooltip: '刷新', icon: const Icon(Icons.refresh), onPressed: () => attempt(context, () => fleet.run('refresh'), done: '已刷新')),
+        IconButton(tooltip: '同步', icon: const Icon(Icons.refresh), onPressed: () => attempt(context, () => fleet.run('refresh'), done: '已同步')),
         IconButton(tooltip: '设置', icon: const Icon(Icons.settings_outlined), onPressed: () => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => SettingsPage(fleet: fleet, background: background)))),
       ],
       children: [
@@ -436,14 +414,11 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: fleet,
         builder: (context, _) {
-          final state = fleet.account, byAccount = fleet.signedIn == 'account';
           return Page(title: '设置', children: [
-            _group('账号', [
-              ListTile(leading: const Icon(Icons.person_outline), title: Text('${state?['name'] ?? ''}'), subtitle: Text(fleet.panel)),
-              if (byAccount && fleet.has('devices')) ListTile(leading: const Icon(Icons.devices_outlined), title: const Text('已登录的设备'), trailing: const Icon(Icons.chevron_right), onTap: () => _open(DevicesPage(fleet: fleet))),
-              if (byAccount && fleet.has('link')) ListTile(leading: const Icon(Icons.link), title: const Text('个人链接'), trailing: const Icon(Icons.chevron_right), onTap: _link),
-              if (byAccount && fleet.has('password')) ListTile(leading: const Icon(Icons.lock_outline), title: const Text('修改密码'), trailing: const Icon(Icons.chevron_right), onTap: _password),
-              ListTile(leading: const Icon(Icons.logout), title: const Text('退出登录'), onTap: _logout),
+            _group('订阅', [
+              ListTile(leading: const Icon(Icons.cloud_outlined), title: Text(fleet.panelName), subtitle: Text(fleet.site)),
+              ListTile(leading: const Icon(Icons.link), title: const Text('更换订阅链接'), trailing: const Icon(Icons.chevron_right), onTap: () => _open(SubscribePage(fleet: fleet, change: true))),
+              ListTile(leading: const Icon(Icons.delete_outline), title: const Text('删除订阅'), onTap: _remove),
             ]),
             _group('运行', [
               SwitchListTile(
@@ -475,126 +450,10 @@ class _SettingsPageState extends State<SettingsPage> with WidgetsBindingObserver
         },
       );
 
-  Future<void> _logout() async {
-    if (!await sure(context, '退出登录？', '这台设备上的隧道会断开。', '退出') || !mounted) return;
+  Future<void> _remove() async {
+    if (!await sure(context, '删除订阅？', '这台设备上的隧道会断开。以后可以用订阅链接重新添加。', '删除') || !mounted) return;
     Navigator.pop(context);
-    await fleet.run('logout');
-  }
-
-  Future<void> _link() async {
-    final r = await attempt(context, () => fleet.run('my_link'));
-    if (r == null || !mounted) return;
-    var url = (r as Map)['url'] as String;
-    await showDialog<void>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, set) => AlertDialog(
-          title: const Text('个人链接'),
-          content: Column(mainAxisSize: MainAxisSize.min, children: [
-            SelectableText(url, style: Theme.of(context).textTheme.bodySmall),
-            const SizedBox(height: 12),
-            const Text('不想在另一台设备上输密码时，用它登录。它等同于密码，不要发给别人。'),
-          ]),
-          actions: [
-            TextButton(
-              onPressed: () async {
-                if (!await sure(context, '重置个人链接？', '旧链接马上失效，用它登录的设备要换成新的链接。', '重置') || !context.mounted) return;
-                final n = await attempt(context, () => fleet.run('reset_link'), done: '已重置');
-                if (n != null && context.mounted) set(() => url = (n as Map)['url'] as String);
-              },
-              child: const Text('重置'),
-            ),
-            FilledButton(onPressed: () => copy(context, url, '已复制'), child: const Text('复制')),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _password() async {
-    final old = TextEditingController(), next = TextEditingController();
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('修改密码'),
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          TextField(controller: old, obscureText: true, autofocus: true, decoration: const InputDecoration(labelText: '现在的密码')),
-          const SizedBox(height: 12),
-          TextField(controller: next, obscureText: true, decoration: const InputDecoration(labelText: '新密码（至少 8 位）')),
-        ]),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('取消')),
-          FilledButton(
-            onPressed: () async {
-              if (await attempt(context, () async => (await fleet.run('password', {'password': old.text, 'new': next.text})) ?? true) != null && context.mounted) Navigator.pop(context, true);
-            },
-            child: const Text('修改'),
-          ),
-        ],
-      ),
-    );
-    if (ok == true && mounted) say(context, '密码已修改');
-  }
-}
-
-class DevicesPage extends StatefulWidget {
-  const DevicesPage({super.key, required this.fleet});
-  final Fleet fleet;
-  @override
-  State<DevicesPage> createState() => _DevicesPageState();
-}
-
-class _DevicesPageState extends State<DevicesPage> {
-  Map<String, dynamic>? _data;
-  String _error = '';
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(_load());
-  }
-
-  Future<void> _load() async {
-    try {
-      final d = await widget.fleet.run('devices') as Map<String, dynamic>;
-      if (mounted) setState(() => _data = d);
-    } on CoreError catch (e) {
-      if (mounted) setState(() => _error = e.message);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final d = _data;
-    final devices = (d?['devices'] as List? ?? const []).cast<Map<String, dynamic>>(), limit = d?['limit'] as int? ?? 0;
-    return Page(title: '已登录的设备', children: [
-      if (d == null) Padding(padding: const EdgeInsets.all(32), child: Center(child: _error.isEmpty ? const CircularProgressIndicator() : Text(_error))),
-      if (d != null) ...[
-        Padding(padding: const EdgeInsets.fromLTRB(4, 0, 4, 12), child: Text(limit > 0 ? '${devices.length} / $limit 台' : '${devices.length} 台')),
-        Card(
-          clipBehavior: Clip.antiAlias,
-          child: Column(children: [
-            for (final x in devices)
-              ListTile(
-                leading: Icon(switch (x['platform']) { 'android' || 'ios' => Icons.smartphone, 'linux' => Icons.dns_outlined, _ => Icons.computer }),
-                title: Text('${x['name']}'),
-                subtitle: Text(x['current'] == true ? '这台设备' : '最近使用 ${DateTime.fromMillisecondsSinceEpoch((x['last_seen'] as int) * 1000).toString().substring(0, 16)}'),
-                trailing: x['current'] == true
-                    ? null
-                    : IconButton(
-                        tooltip: '移除',
-                        icon: const Icon(Icons.delete_outline),
-                        onPressed: () async {
-                          if (!await sure(context, '移除“${x['name']}”？', '它会马上断开，要重新登录才能再用。', '移除') || !context.mounted) return;
-                          await attempt(context, () => widget.fleet.run('remove_device', {'device': x['id']}), done: '已移除');
-                          await _load();
-                        },
-                      ),
-              ),
-          ]),
-        ),
-      ],
-    ]);
+    await fleet.run('unsubscribe');
   }
 }
 
