@@ -18,7 +18,14 @@ func TestAbortiveTCPBackendIsFaultInjectionOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer listener.Close()
-	finish := make(chan error, 1)
+	finish, connected := make(chan error, 1), make(chan struct{})
+	defer func() {
+		select {
+		case <-connected:
+		default:
+			close(connected)
+		}
+	}()
 	go func() {
 		peer, err := listener.Accept()
 		if err != nil {
@@ -38,6 +45,7 @@ func TestAbortiveTCPBackendIsFaultInjectionOnly(t *testing.T) {
 			finish <- err
 			return
 		}
+		<-connected // a reset during the handshake would fail the dial instead
 		_, err = tcp.Write([]byte{0x41})
 		tcp.Close()
 		finish <- err
@@ -47,6 +55,7 @@ func TestAbortiveTCPBackendIsFaultInjectionOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
+	close(connected)
 	if err = client.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
