@@ -19,7 +19,7 @@ if [[ $program = mpx-fleet ]]; then
     fi
 fi
 case $arch in amd64) cpu=x86_64 ;; arm64) cpu=aarch64 ;; arm) cpu=armv7 ;; esac
-ext='' build=build flags="--remap-path-prefix=$HOME=/home" # no paths of this computer inside
+ext='' build=build flags="--remap-path-prefix=$HOME=/home --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo" # no paths of this computer inside
 case $os in
     linux) target=$cpu-unknown-linux-musl build=zigbuild ;; # static, for every distribution
     darwin) target=$cpu-apple-darwin; export MACOSX_DEPLOYMENT_TARGET=12.0 ;;
