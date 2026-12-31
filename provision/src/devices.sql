@@ -1,3 +1,0 @@
-CREATE TABLE devices(
-  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, device TEXT NOT NULL,
-  platform TEXT NOT NULL, version TEXT NOT NULL, created_at INTEGER NOT NULL, seen_at INTEGER NOT NULL, UNIQUE(user_id, device));
