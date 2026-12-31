@@ -49,9 +49,6 @@ object Core {
                 try {
                     val key = StoreKey.get(app)
                     val p = ProcessBuilder(command).redirectErrorStream(true).apply {
-                        // Collecting garbage less often saves a phone a quarter of the work.
-                        environment()["GOGC"] = "400"
-                        environment()["GOMEMLIMIT"] = "256MiB"
                         environment()["MPX_STORE_KEY"] = key
                     }.start()
                     main.post { process = p }

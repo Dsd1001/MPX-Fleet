@@ -3,7 +3,7 @@
 # system, with docs/INTEGRATION.zh-CN.md. Android and macOS are built on a Mac.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-version=$(cat VERSION); work=$(mktemp -d); trap 'rm -rf "$work"' EXIT; mkdir -p dist
+version=$(sed -n 's/^version = "\([0-9.]*\)".*/\1/p' Cargo.toml); work=$(mktemp -d); trap 'rm -rf "$work"' EXIT; mkdir -p dist
 pack() { # name, then os arch folder ...
     local name=mpx-fleet-core-$version-$1 dir; shift
     dir=$work/$name; mkdir -p "$dir"

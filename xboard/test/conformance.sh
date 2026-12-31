@@ -3,10 +3,15 @@
 #   conformance.sh <xboard directory>
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd) panel=$(cd "$1" && pwd)
-work=$(mktemp -d); trap 'kill $server 2>/dev/null || true; pkill -P $server 2>/dev/null || true; rm -rf "$work"' EXIT
-(cd "$here/../engine" && go build -o "$work/" ./cmd/mpx-exit ./cmd/mpx-client ./cmd/mpx-ask)
+work=$(mktemp -d); trap 'kill ${server:-} 2>/dev/null || true; pkill -P ${server:-0} 2>/dev/null || true; rm -rf "$work"' EXIT
+target=${MPX_TARGET:-$here/../target/conformance}
+build() { (cd "$here/.." && CARGO_TARGET_DIR=$target cargo build -q "$@"); }
+build --example ask && cp "$target/debug/examples/ask" "$work/mpx-ask"
 read -r seed public < <("$work/mpx-ask" key) # a client key only for this test
-(cd "$here/../engine" && flags=$(MPX_CLIENT_KEY=$seed "$work/mpx-ask" halves) && go build -ldflags "$flags" -o "$work/" ./cmd/mpx-fleet ./cmd/mpx-ask)
+halves=$(MPX_CLIENT_KEY=$seed "$work/mpx-ask" halves)
+export ${halves?}
+build --bins --example ask
+cp "$target"/debug/{mpx-exit,mpx-client,mpx-fleet} "$work/" && cp "$target/debug/examples/ask" "$work/mpx-ask"
 export MPX_CLIENT_PUBLIC_KEY=$public
 port=$((20000 + RANDOM % 9000)) base=
 base=http://127.0.0.1:$port

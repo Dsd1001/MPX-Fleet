@@ -5,7 +5,7 @@
 #   MPX_KEY_PASSWORD  its password
 set -euo pipefail
 cd "$(dirname "$0")/.."
-root=$PWD version=$(cat VERSION) build=$(awk -F. '{print $1*10000+$2*100+$3}' VERSION)
+root=$PWD version=$(sed -n 's/^version = "\([0-9.]*\)".*/\1/p' Cargo.toml) build=$(awk -F. '{print $1*10000+$2*100+$3}' <<< "$version")
 work=${MPX_BUILD_DIR:-$root/build}/android; mkdir -p "$work" dist
 rsync -a --delete --exclude build --exclude .dart_tool --exclude .gradle --exclude local.properties --exclude ephemeral client/ "$work/client/"
 for t in arm64:arm64-v8a arm:armeabi-v7a amd64:x86_64; do

@@ -77,7 +77,7 @@ mpx-fleet agent --state <文件夹> --platform <windows|macos|android|linux> --a
     "details": {"scheduler": "auto", "connections": 2, "retransmits": 0, "pending_bytes": 0, "reorder_bytes": 0, "reorder_peak": 0},
     "entries": [{"route": "l1", "name": "办公室", "port": 1080, "panel_port": 21001, "connections": 2, "sent": 1, "received": 1, "problem": "", "off": false}]
   }],
-  "update": {"version": "1.2.0", "url": "https://…"}   // 面板设置了更新的版本时才有
+  "update": {"version": "2.0.0", "url": "https://…"}   // 面板设置了更新的版本时才有
 }}
 ```
 
@@ -98,7 +98,7 @@ Android 只允许运行随 App 安装的程序，所以文件名是 `lib*.so`，
 
    ```kotlin
    ProcessBuilder(File(applicationInfo.nativeLibraryDir, "libmpxfleet.so").path, "agent", "--state", …)
-       .apply { environment()["GOGC"] = "400"; environment()["GOMEMLIMIT"] = "256MiB"; environment()["MPX_STORE_KEY"] = key }
+       .apply { environment()["MPX_STORE_KEY"] = key }
        .start()
    ```
 

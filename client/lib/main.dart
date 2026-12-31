@@ -8,7 +8,7 @@ import 'core.dart';
 import 'system.dart';
 import 'ui.dart';
 
-const version = String.fromEnvironment('MPX_VERSION', defaultValue: '1.1.0');
+const version = String.fromEnvironment('MPX_VERSION', defaultValue: '2.0.0');
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();

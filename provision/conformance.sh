@@ -2,17 +2,22 @@
 # Runs api/conformance.py against MPX Provision.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-work=$(mktemp -d); trap 'kill $server 2>/dev/null || true; rm -rf "$work"' EXIT
-(cd engine && go build -o "$work/" ./cmd/mpx-exit ./cmd/mpx-client ./cmd/mpx-ask)
+work=$(mktemp -d); trap 'kill ${server:-} 2>/dev/null || true; rm -rf "$work"' EXIT
+target=${MPX_TARGET:-$PWD/target/conformance}
+build() { CARGO_TARGET_DIR=$target cargo build -q "$@"; }
+build --example ask && cp "$target/debug/examples/ask" "$work/mpx-ask"
 read -r seed public < <("$work/mpx-ask" key) # a client key only for this test
-(cd engine && flags=$(MPX_CLIENT_KEY=$seed "$work/mpx-ask" halves) && go build -ldflags "$flags" -o "$work/" ./cmd/mpx-fleet ./cmd/mpx-ask)
+halves=$(MPX_CLIENT_KEY=$seed "$work/mpx-ask" halves)
+export ${halves?}
+build --bins --example ask && build -p mpx-provision
+cp "$target"/debug/{mpx-exit,mpx-client,mpx-fleet} "$work/" && cp "$target/debug/examples/ask" "$work/mpx-ask"
+cp "${MPX_PROVISION:-$target/debug/mpx-provision}" "$work/mpx-provision"
 export MPX_CLIENT_PUBLIC_KEY=$public
-(cd provision && go build -o "$work/mpx-provision" .)
 "$work/mpx-provision" admin --data "$work/data" root > "$work/admin"
 port=$((20000 + RANDOM % 9000))
 "$work/mpx-provision" serve --data "$work/data" --listen "127.0.0.1:$port" & server=$!
 cat > "$work/admin.py" <<'P'
-import json, sys, time, urllib.request
+import json, socket, sys, time, urllib.request
 work, base, action = sys.argv[1:4]
 def call(path, data=None, token=""):
     r = urllib.request.Request(base + path, None if data is None else json.dumps(data).encode(), {"Content-Type": "application/json", "Authorization": "Bearer " + token})
@@ -21,6 +26,11 @@ for _ in range(50):
     try: call("/healthz")
     except ValueError: break
     except OSError: time.sleep(.1)
+# A request without a path once ended the whole panel.
+for line in ("CONNECT x:1", "OPTIONS *", "GET http://x"):
+    with socket.create_connection(("127.0.0.1", int(base.rsplit(":", 1)[1])), 5) as s:
+        s.sendall(f"{line} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".encode())
+        assert s.recv(99), line
 name, password = [l.split("=")[1].strip() for l in open(work + "/admin")]
 token = call("/api/portal/login", {"account": name, "password": password})["token"]
 A = lambda path, data=None: call("/api/admin/" + path, data, token)

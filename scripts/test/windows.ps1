@@ -1,6 +1,6 @@
 # Installs the client on a clean Windows, starts it, and removes it again.
 $ErrorActionPreference = "Stop"
-$version = (Get-Content VERSION -Raw).Trim()
+$version = (Select-String -Path Cargo.toml -Pattern '^version = "([0-9.]+)"').Matches[0].Groups[1].Value
 $setup = (Resolve-Path "dist/MPX-Fleet-$version-Windows-Setup.exe").Path
 $dir = Join-Path $env:LOCALAPPDATA "Programs\MPX Fleet"
 $app = Join-Path $dir "MPX-Fleet.exe"

@@ -2,14 +2,15 @@
 
 | 文件夹 | 内容 |
 |---|---|
-| `engine/` | Go：协议引擎、`mpx-exit` 出口、`mpx-fleet` 客户端，`mpx-client` 和 `mpx-ask` 只用于测试 |
-| `provision/` | Go：MPX Provision，网页在 `web/`，不需要编译 |
+| `src/` | Rust：协议引擎、`mpx-exit` 出口、`mpx-fleet` 客户端，`mpx-client` 只用于测试 |
+| `examples/` | 测试工具：`ask` 模拟客户端向面板提问，`rig` 和 `load` 测速度 |
+| `provision/` | Rust：MPX Provision，网页在 `web/`，不需要编译 |
 | `xboard/` | PHP：Xboard 插件和它的测试 |
 | `client/` | Flutter：Windows、macOS 和 Android 的界面 |
 | `api/` | 接口规范，和两种面板共用的测试 |
 | `scripts/` | 安装脚本和构建脚本 |
 
-需要 Go 1.26 以上。界面需要 Flutter 3.50 以上；Android 还需要 SDK 和 NDK；macOS 需要 Xcode。
+需要 Rust 1.97 以上。给 Linux 和 Windows 构建还要 zig 和 `cargo install cargo-zigbuild`，并用 `rustup target add` 装好对应的目标，名字见 `scripts/build-core.sh`。界面需要 Flutter 3.50 以上；Android 还需要 SDK 和 NDK；macOS 需要 Xcode。
 
 ## 构建
 
@@ -30,7 +31,7 @@
 面板只回应带有正确签名的客户端。没有签名密钥也能编译，但客户端读不了任何订阅。官方的私钥不公开，自己构建的话：
 
 ```bash
-cd engine && go run ./cmd/mpx-ask key     # 第一段是私钥，第二段是公钥
+cargo run --example ask key     # 第一段是私钥，第二段是公钥
 ```
 
 - 私钥放在 `~/.mpx-fleet-client-key`，或构建时设置环境变量 `MPX_CLIENT_KEY`。GitHub Actions 用同名的 Secret。
@@ -50,8 +51,7 @@ MPX_KEYSTORE=$PWD/key.p12 MPX_KEY_PASSWORD=… ./scripts/build-android.sh
 ## 测试
 
 ```bash
-(cd engine && go vet ./... && go test ./...)
-(cd provision && go vet ./... && go test ./...)
+cargo clippy --workspace --all-targets && cargo test --workspace
 ./provision/conformance.sh                    # 真实的面板、出口和客户端，走一遍全部接口
 ./xboard/test/conformance.sh <xboard 目录>     # 同样的测试，用 Xboard 和插件
 (cd client && flutter test)
@@ -64,5 +64,5 @@ sudo ./scripts/test/install.sh dist           # 安装、使用、更新和卸�
 
 ## 发布新版本
 
-1. 修改 `VERSION`、`CHANGELOG.md`、`engine/multipath/protocol.go`、`client/pubspec.yaml` 和 `xboard/MpxFleet/config.json` 里的版本号。
+1. 修改 `Cargo.toml`、`client/pubspec.yaml`、`client/lib/main.dart` 里的版本号；插件有改动时，还有 `xboard/MpxFleet/config.json`。
 2. 构建全部文件，上传到 `v版本号` 的 Release。`install-*.sh` 的文件名不能改，安装命令和更新都会用到。

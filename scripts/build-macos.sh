@@ -5,7 +5,7 @@
 #   MPX_SIGN_IDENTITY  a code signing identity (default: ad-hoc)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-root=$PWD version=$(cat VERSION) build=$(awk -F. '{print $1*10000+$2*100+$3}' VERSION) identity=${MPX_SIGN_IDENTITY:--}
+root=$PWD version=$(sed -n 's/^version = "\([0-9.]*\)".*/\1/p' Cargo.toml) build=$(awk -F. '{print $1*10000+$2*100+$3}' <<< "$version") identity=${MPX_SIGN_IDENTITY:--}
 work=${MPX_BUILD_DIR:-$root/build}/macos; mkdir -p "$work" dist
 rsync -a --delete --exclude build --exclude .dart_tool --exclude ephemeral client/ "$work/client/"
 for arch in arm64 amd64; do ./scripts/build-core.sh darwin $arch "$work/core-$arch"; done

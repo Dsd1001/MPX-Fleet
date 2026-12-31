@@ -3,16 +3,13 @@
 # exit, MPX Provision, the client, and the two install scripts.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-mkdir -p dist; version=$(cat VERSION)
-commit=$(git describe --always --dirty --abbrev=12 --exclude='*' 2>/dev/null || echo unknown)
+mkdir -p dist; version=$(sed -n 's/^version = "\([0-9.]*\)".*/\1/p' Cargo.toml)
 sum() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
-engine=github.com/Dsd1001/mpx-fleet/engine/multipath
-export GOOS=linux CGO_ENABLED=0
 for arch in amd64 arm64; do
-    export GOARCH=$arch
-    ./scripts/build-core.sh linux "$arch" dist/core; mv dist/core/mpx-fleet "dist/mpx-fleet-linux-$arch"; rmdir dist/core
-    (cd engine && go build -trimpath -buildvcs=false -ldflags "-s -w -X $engine.Version=$version -X $engine.SourceID=$commit" -o "../dist/mpx-exit-linux-$arch" ./cmd/mpx-exit)
-    (cd provision && go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=$version" -o "../dist/mpx-provision-linux-$arch" .)
+    for p in mpx-fleet mpx-exit mpx-provision; do
+        ./scripts/build-core.sh linux "$arch" dist/core $p; mv dist/core/$p "dist/$p-linux-$arch"
+    done
+    rmdir dist/core
 done
 for name in exit provision; do
     python3 - "$name" "$version" "$(sum dist/mpx-$name-linux-amd64 | cut -d' ' -f1)" "$(sum dist/mpx-$name-linux-arm64 | cut -d' ' -f1)" <<'P'
