@@ -1,0 +1,44 @@
+[workspace]
+members = ["provision"]
+
+[workspace.package]
+version = "2.0.0" # of everything here; the scripts read it too
+edition = "2024"
+license = "BSD-3-Clause"
+publish = false
+
+[package]
+name = "mpx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "MPX/4: one tunnel over several TCP connections"
+
+[dependencies]
+bytes = "1"
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "signal", "io-std"] }
+socket2 = { version = "0.6", features = ["all"] }
+libc = "0.2"
+base64 = "0.22"
+httpdate = "1"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-util = { version = "0.7", default-features = false }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security_Cryptography"] }
+
+[profile.dev]
+opt-level = 1
+debug = 1

@@ -1,0 +1,22 @@
+[package]
+name = "mpx-provision"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A panel for tunnels, relays, landings, groups and users"
+
+[dependencies]
+mpx = { path = ".." }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+axum-server = "0.9"
+bcrypt = "0.19"
+base64 = "0.22"
+futures-util = { version = "0.3", default-features = false }
+hyper-util = { version = "0.1", features = ["tokio"] }
+ring = "0.17"
+rusqlite = { version = "0.44", features = ["bundled"] }
+rustls-acme = { version = "0.16", default-features = false, features = ["axum", "webpki-roots", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "signal"] }
